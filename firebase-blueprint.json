@@ -1,0 +1,426 @@
+{
+  "entities": {
+    "SchoolSettings": {
+      "title": "SchoolSettings",
+      "description": "Identitas sekolah, tahun ajaran aktif, semester, status Plt Kepala Sekolah, dan status kunci nilai.",
+      "type": "object",
+      "properties": {
+        "schoolName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "npsn": { "type": "string", "maxLength": 20 },
+        "nss": { "type": "string", "maxLength": 30 },
+        "address": { "type": "string", "maxLength": 250 },
+        "postalCode": { "type": "string", "maxLength": 10 },
+        "village": { "type": "string", "maxLength": 80 },
+        "district": { "type": "string", "maxLength": 80 },
+        "city": { "type": "string", "maxLength": 80 },
+        "province": { "type": "string", "maxLength": 80 },
+        "website": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 120 },
+        "coverLogoUrl": { "type": "string", "maxLength": 200000 },
+        "coverLogoSizeMm": { "type": "number" },
+        "coverLogoFrame": { "type": "string", "enum": ["none", "square", "circle"] },
+        "coverLogoPlacement": { "type": "string", "enum": ["center", "top", "top_only"] },
+        "coverTopLogoUrl": { "type": "string", "maxLength": 200000 },
+        "coverTopLogoSizeMm": { "type": "number" },
+        "coverTopLogoFrame": { "type": "string", "enum": ["none", "square", "circle"] },
+        "hideMiddleLogo": { "type": "boolean" },
+        "principalName": { "type": "string", "maxLength": 100 },
+        "principalNip": { "type": "string", "maxLength": 30 },
+        "isPrincipalPlt": { "type": "boolean" },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "semester": { "type": "string", "enum": ["1", "2"] },
+        "reportDate": { "type": "string", "maxLength": 40 },
+        "reportCity": { "type": "string", "maxLength": 80 },
+        "isGradesLocked": { "type": "boolean" },
+        "curriculumVersion": { "type": "string", "maxLength": 40 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "schoolName",
+        "npsn",
+        "address",
+        "principalName",
+        "academicYear",
+        "semester",
+        "isGradesLocked",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profil pengguna aktif (Admin, Wali Kelas, Guru Mapel) dengan hak akses berbasis role.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "maxLength": 60 },
+        "email": { "type": "string", "maxLength": 150 },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "nip": { "type": "string", "maxLength": 30 },
+        "role": { "type": "string", "enum": ["admin", "wali_kelas", "guru_mapel"] },
+        "assignedClassId": { "type": "string", "maxLength": 64 },
+        "assignedClassIds": { "type": "array" },
+        "assignedSubjects": { "type": "array" },
+        "inviteId": { "type": "string", "maxLength": 128 },
+        "provisionedByAdmin": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "role",
+        "isActive",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Direktori akun guru berdasarkan username/email yang dikelola Admin.",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string", "maxLength": 60 },
+        "email": { "type": "string", "minLength": 5, "maxLength": 150 },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "nip": { "type": "string", "maxLength": 30 },
+        "role": { "type": "string", "enum": ["admin", "wali_kelas", "guru_mapel"] },
+        "assignedClassId": { "type": "string", "maxLength": 64 },
+        "assignedClassIds": { "type": "array" },
+        "assignedSubjects": { "type": "array" },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "email",
+        "displayName",
+        "role",
+        "isActive",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SchoolClass": {
+      "title": "SchoolClass",
+      "description": "Data kelas SD (Fase A: Kelas 1-2, Fase B: Kelas 3-4, Fase C: Kelas 5-6).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "gradeLevel": { "type": "integer" },
+        "fase": { "type": "string", "enum": ["A", "B", "C"] },
+        "waliKelasUid": { "type": "string", "maxLength": 128 },
+        "waliKelasName": { "type": "string", "maxLength": 100 },
+        "waliKelasNip": { "type": "string", "maxLength": 30 },
+        "academicYear": { "type": "string", "maxLength": 20 },
+        "raporSubjectIds": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "gradeLevel", "fase", "academicYear", "updatedAt"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Mata pelajaran Kurikulum Merdeka SD.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "category": { "type": "string", "enum": ["Wajib", "Mapel Khusus", "Mulok"] },
+        "isMapelTeacher": { "type": "boolean" },
+        "order": { "type": "integer" },
+        "gradeLevels": { "type": "array" },
+        "raporGroup": { "type": "string", "enum": ["wajib", "pilihan"] },
+        "showInRapor": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "category", "isMapelTeacher", "order", "updatedAt"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Data lengkap peserta didik SD beserta sekolah asal, orang tua, dan wali untuk Rapor & Buku Induk.",
+      "type": "object",
+      "properties": {
+        "nis": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "nisn": { "type": "string", "maxLength": 20 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "nickname": { "type": "string", "maxLength": 60 },
+        "birthPlace": { "type": "string", "maxLength": 80 },
+        "birthDate": { "type": "string", "maxLength": 20 },
+        "gender": { "type": "string", "enum": ["L", "P"] },
+        "religion": { "type": "string", "maxLength": 30 },
+        "familyStatus": { "type": "string", "maxLength": 40 },
+        "childOrder": { "type": "integer" },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "maxLength": 30 },
+        "fase": { "type": "string", "enum": ["A", "B", "C"] },
+        "previousSchool": { "type": "string", "maxLength": 100 },
+        "acceptedDate": { "type": "string", "maxLength": 30 },
+        "acceptedClass": { "type": "string", "maxLength": 30 },
+        "address": { "type": "string", "maxLength": 200 },
+        "rtRw": { "type": "string", "maxLength": 20 },
+        "village": { "type": "string", "maxLength": 80 },
+        "district": { "type": "string", "maxLength": 80 },
+        "city": { "type": "string", "maxLength": 80 },
+        "fatherName": { "type": "string", "maxLength": 100 },
+        "motherName": { "type": "string", "maxLength": 100 },
+        "fatherJob": { "type": "string", "maxLength": 80 },
+        "motherJob": { "type": "string", "maxLength": 80 },
+        "guardianName": { "type": "string", "maxLength": 100 },
+        "guardianAddress": { "type": "string", "maxLength": 250 },
+        "guardianPhone": { "type": "string", "maxLength": 30 },
+        "guardianJob": { "type": "string", "maxLength": 80 },
+        "parentName": { "type": "string", "maxLength": 100 },
+        "parentAddressSameAsStudent": { "type": "boolean" },
+        "parentAddress": { "type": "string", "maxLength": 250 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nis", "name", "gender", "classId", "className", "fase", "isActive", "updatedAt"]
+    },
+    "LearningObjective": {
+      "title": "LearningObjective",
+      "description": "Tujuan Pembelajaran (TP) dan Lingkup Materi per kelas dan mata pelajaran.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "semester": { "type": "string", "enum": ["1", "2"] },
+        "academicYear": { "type": "string", "maxLength": 20 },
+        "code": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "scope": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "minLength": 5, "maxLength": 300 },
+        "order": { "type": "integer" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "classId",
+        "subjectId",
+        "semester",
+        "academicYear",
+        "code",
+        "scope",
+        "description",
+        "order",
+        "createdBy",
+        "updatedAt"
+      ]
+    },
+    "StudentGrade": {
+      "title": "StudentGrade",
+      "description": "Nilai formatif, sumatif, nilai akhir, dan deskripsi capaian kompetensi per siswa & mapel.",
+      "type": "object",
+      "properties": {
+        "academicYear": { "type": "string", "maxLength": 20 },
+        "semester": { "type": "string", "enum": ["1", "2"] },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tpScores": { "type": "array" },
+        "formativeAvg": { "type": "number" },
+        "summativeScore": { "type": "number" },
+        "finalScore": { "type": "number" },
+        "highestTpDesc": { "type": "string", "maxLength": 350 },
+        "lowestTpDesc": { "type": "string", "maxLength": 350 },
+        "competencyDescription": { "type": "string", "maxLength": 800 },
+        "teacherUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "teacherName": { "type": "string", "maxLength": 100 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "academicYear",
+        "semester",
+        "classId",
+        "subjectId",
+        "studentId",
+        "tpScores",
+        "formativeAvg",
+        "summativeScore",
+        "finalScore",
+        "competencyDescription",
+        "teacherUid",
+        "teacherName",
+        "updatedAt"
+      ]
+    },
+    "StudentReport": {
+      "title": "StudentReport",
+      "description": "Data ekstrakurikuler, ketidakhadiran, catatan wali kelas, dan keputusan kenaikan kelas.",
+      "type": "object",
+      "properties": {
+        "academicYear": { "type": "string", "maxLength": 20 },
+        "semester": { "type": "string", "enum": ["1", "2"] },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "extracurriculars": { "type": "array" },
+        "sickDays": { "type": "integer" },
+        "permissionDays": { "type": "integer" },
+        "absentDays": { "type": "integer" },
+        "homeroomNote": { "type": "string", "maxLength": 600 },
+        "promotionStatus": { "type": "string", "enum": ["Naik Kelas", "Tinggal Kelas", "Lulus", "Belum Ditentukan"] },
+        "nextGradeLabel": { "type": "string", "maxLength": 40 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "academicYear",
+        "semester",
+        "classId",
+        "studentId",
+        "extracurriculars",
+        "sickDays",
+        "permissionDays",
+        "absentDays",
+        "homeroomNote",
+        "promotionStatus",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "KokurikulerActivity": {
+      "title": "KokurikulerActivity",
+      "description": "Kegiatan Kokurikuler penguatan 8 dimensi profil lulusan per kelas dan semester.",
+      "type": "object",
+      "properties": {
+        "academicYear": { "type": "string", "maxLength": 20 },
+        "semester": { "type": "string", "enum": ["1", "2"] },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "theme": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "dimensions": { "type": "array" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "academicYear",
+        "semester",
+        "classId",
+        "title",
+        "dimensions",
+        "createdBy",
+        "updatedAt"
+      ]
+    },
+    "KokurikulerAssessment": {
+      "title": "KokurikulerAssessment",
+      "description": "Penilaian capaian kokurikuler siswa (dimensi, subdimensi, predikat, dan narasi otomatis).",
+      "type": "object",
+      "properties": {
+        "activityId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academicYear": { "type": "string", "maxLength": 20 },
+        "semester": { "type": "string", "enum": ["1", "2"] },
+        "overallPredicate": { "type": "string", "enum": ["Sangat Baik", "Baik", "Cukup", "Perlu Bimbingan"] },
+        "scores": { "type": "array" },
+        "narrative": { "type": "string", "maxLength": 1000 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "activityId",
+        "classId",
+        "studentId",
+        "academicYear",
+        "semester",
+        "overallPredicate",
+        "scores",
+        "narrative",
+        "updatedBy",
+        "updatedAt"
+      ]
+    },
+    "GradeProgress": {
+      "title": "GradeProgress",
+      "description": "Ringkasan progres pengisian nilai real-time per kelas dan mata pelajaran.",
+      "type": "object",
+      "properties": {
+        "academicYear": { "type": "string", "maxLength": 20 },
+        "semester": { "type": "string", "enum": ["1", "2"] },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "className": { "type": "string", "maxLength": 30 },
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectName": { "type": "string", "maxLength": 80 },
+        "totalStudents": { "type": "integer" },
+        "gradedStudents": { "type": "integer" },
+        "percentage": { "type": "number" },
+        "status": { "type": "string", "enum": ["Belum Mulai", "Proses", "Selesai"] },
+        "lastTeacherName": { "type": "string", "maxLength": 100 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "academicYear",
+        "semester",
+        "classId",
+        "className",
+        "subjectId",
+        "subjectName",
+        "totalStudents",
+        "gradedStudents",
+        "percentage",
+        "status",
+        "lastTeacherName",
+        "updatedBy",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/schoolSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/SchoolSettings" },
+      "description": "Konfigurasi global sekolah dan status kunci nilai."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profil pengguna dan hak akses RBAC per UID."
+    },
+    "/staffInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Daftar akun guru yang dikelola oleh Admin."
+    },
+    "/classes/{classId}": {
+      "schema": { "$ref": "#/entities/SchoolClass" },
+      "description": "Master data kelas SD."
+    },
+    "/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Master data mata pelajaran Kurikulum Merdeka."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Master data peserta didik per kelas."
+    },
+    "/learningObjectives/{tpId}": {
+      "schema": { "$ref": "#/entities/LearningObjective" },
+      "description": "Tujuan Pembelajaran (TP) per kelas dan mata pelajaran."
+    },
+    "/grades/{gradeId}": {
+      "schema": { "$ref": "#/entities/StudentGrade" },
+      "description": "Nilai intrakurikuler dan deskripsi capaian siswa."
+    },
+    "/studentReports/{reportId}": {
+      "schema": { "$ref": "#/entities/StudentReport" },
+      "description": "Ekskul, absensi, catatan wali kelas, dan status kenaikan kelas."
+    },
+    "/kokurikulerActivities/{activityId}": {
+      "schema": { "$ref": "#/entities/KokurikulerActivity" },
+      "description": "Kegiatan kokurikuler penguatan profil lulusan per kelas."
+    },
+    "/kokurikulerAssessments/{assessmentId}": {
+      "schema": { "$ref": "#/entities/KokurikulerAssessment" },
+      "description": "Capaian kokurikuler per siswa."
+    },
+    "/gradeProgress/{progressId}": {
+      "schema": { "$ref": "#/entities/GradeProgress" },
+      "description": "Pelacak progres pengisian nilai real-time untuk dashboard monitoring Admin."
+    }
+  }
+}

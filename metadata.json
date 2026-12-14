@@ -1,0 +1,8 @@
+{
+  "name": "Remix E-Rapor SD Kurikulum Merdeka",
+  "description": "Aplikasi web E-Rapor SD Kurikulum Merdeka berbasis cloud real-time multi-user untuk Admin Sekolah, Wali Kelas, dan Guru Mata Pelajaran.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
