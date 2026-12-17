@@ -3,14 +3,18 @@ import { FileSpreadsheet, Printer } from 'lucide-react';
 import {
   collection,
   doc,
-  getDoc,
   limit,
-  onSnapshot,
   query,
   where,
 } from 'firebase/firestore';
 import { useAuth } from '../../contexts/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import {
+  db,
+  getDocsWithCacheFallback,
+  getDocWithCacheFallback,
+  OperationType,
+  reportFirestoreActionError,
+} from '../../lib/firebase';
 import { filterSubjectsForClass } from '../../lib/kompetensi';
 import { buildLegerRows, exportLegerXlsx } from '../../lib/legerXlsx';
 import {
@@ -34,122 +38,128 @@ export function LegerWorkspace() {
   const [paperSize, setPaperSize] = useState<'A4' | 'F4'>('A4');
   const [exporting, setExporting] = useState(false);
 
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
   const academicYear = schoolSettings?.academicYear || '2026/2027';
   const semester = schoolSettings?.semester || '1';
 
   useEffect(() => {
-    if (!authReady || !userProfile) return;
+    if (!authReady || !userProfile?.uid) return;
+    let isMounted = true;
 
-    const loadClasses = async () => {
-      if (userProfile.role === 'admin') {
-        return onSnapshot(
-          query(collection(db, 'classes'), limit(100)),
-          (snap) => {
-            const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }));
-            list.sort((a, b) => a.gradeLevel - b.gradeLevel || a.name.localeCompare(b.name));
-            setClasses(list);
-            if (list.length > 0 && !selectedClassId) setSelectedClassId(list[0].id);
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'classes')
+    const loadRefs = async () => {
+      try {
+        if (userProfile.role === 'admin') {
+          const snap = await getDocsWithCacheFallback(query(collection(db, 'classes'), limit(100)), {
+            allowEmptyCache: true,
+          });
+          if (!isMounted) return;
+          const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }));
+          list.sort((a, b) => a.gradeLevel - b.gradeLevel || a.name.localeCompare(b.name));
+          setClasses(list);
+          if (list.length > 0 && !selectedClassId) setSelectedClassId(list[0].id);
+        } else if (userProfile.role === 'wali_kelas' && userProfile.assignedClassId) {
+          const snap = await getDocWithCacheFallback(doc(db, 'classes', userProfile.assignedClassId));
+          if (!isMounted) return;
+          if (snap.exists()) {
+            const cls = { id: snap.id, ...(snap.data() as Omit<SchoolClass, 'id'>) };
+            setClasses([cls]);
+            setSelectedClassId(cls.id);
+          }
+        }
+
+        const subjectSnap = await getDocsWithCacheFallback(
+          query(collection(db, 'subjects'), where('order', '>=', 0), limit(100)),
+          { allowEmptyCache: true }
         );
-      }
-      if (userProfile.role === 'wali_kelas' && userProfile.assignedClassId) {
-        const snap = await getDoc(doc(db, 'classes', userProfile.assignedClassId));
-        if (snap.exists()) {
-          const cls = { id: snap.id, ...(snap.data() as Omit<SchoolClass, 'id'>) };
-          setClasses([cls]);
-          setSelectedClassId(cls.id);
+        if (!isMounted) return;
+        const subjectList = subjectSnap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<Subject, 'id'>),
+        }));
+        subjectList.sort((a, b) => a.order - b.order);
+        setSubjects(subjectList);
+      } catch (err) {
+        if (isMounted) {
+          setErrorMsg(reportFirestoreActionError(err, OperationType.LIST, 'classes', 'Memuat data leger'));
         }
       }
-      return undefined;
     };
 
-    const unsubPromise = loadClasses();
-
-    const unsubSubjects = onSnapshot(
-      query(collection(db, 'subjects'), where('order', '>=', 0), limit(100)),
-      (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Subject, 'id'>) }));
-        list.sort((a, b) => a.order - b.order);
-        setSubjects(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'subjects')
-    );
-
+    void loadRefs();
     return () => {
-      unsubSubjects();
-      unsubPromise.then((fn) => {
-        if (typeof fn === 'function') fn();
-      });
+      isMounted = false;
     };
-  }, [authReady, userProfile]);
+  }, [authReady, userProfile?.uid, userProfile?.role, userProfile?.assignedClassId]);
 
   useEffect(() => {
-    if (!authReady || !userProfile || !selectedClassId) return;
+    if (!authReady || !userProfile?.uid || !selectedClassId) return;
+    let isMounted = true;
+    setErrorMsg(null);
 
-    const unsubStudents = onSnapshot(
-      query(collection(db, 'students'), where('classId', '==', selectedClassId), limit(100)),
-      (snap) => {
-        const list = snap.docs
+    const loadLegerData = async () => {
+      try {
+        const [studentSnap, gradeSnap, reportSnap, kokSnap] = await Promise.all([
+          getDocsWithCacheFallback(
+            query(collection(db, 'students'), where('classId', '==', selectedClassId), limit(100)),
+            { allowEmptyCache: true }
+          ),
+          getDocsWithCacheFallback(
+            query(
+              collection(db, 'grades'),
+              where('classId', '==', selectedClassId),
+              where('academicYear', '==', academicYear),
+              where('semester', '==', semester),
+              limit(500)
+            ),
+            { allowEmptyCache: true }
+          ),
+          getDocsWithCacheFallback(
+            query(
+              collection(db, 'studentReports'),
+              where('classId', '==', selectedClassId),
+              where('academicYear', '==', academicYear),
+              where('semester', '==', semester),
+              limit(120)
+            ),
+            { allowEmptyCache: true }
+          ),
+          getDocsWithCacheFallback(
+            query(
+              collection(db, 'kokurikulerAssessments'),
+              where('classId', '==', selectedClassId),
+              where('academicYear', '==', academicYear),
+              where('semester', '==', semester),
+              limit(200)
+            ),
+            { allowEmptyCache: true }
+          ),
+        ]);
+
+        if (!isMounted) return;
+
+        const studentList = studentSnap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<Student, 'id'>) }))
           .filter((s) => s.isActive);
-        list.sort((a, b) => a.name.localeCompare(b.name));
-        setStudents(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'students')
-    );
-
-    const unsubGrades = onSnapshot(
-      query(
-        collection(db, 'grades'),
-        where('classId', '==', selectedClassId),
-        where('academicYear', '==', academicYear),
-        where('semester', '==', semester),
-        limit(500)
-      ),
-      (snap) => {
-        setGrades(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentGrade, 'id'>) })));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'grades')
-    );
-
-    const unsubReports = onSnapshot(
-      query(
-        collection(db, 'studentReports'),
-        where('classId', '==', selectedClassId),
-        where('academicYear', '==', academicYear),
-        where('semester', '==', semester),
-        limit(120)
-      ),
-      (snap) => {
-        setReports(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentReport, 'id'>) })));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'studentReports')
-    );
-
-    const unsubKok = onSnapshot(
-      query(
-        collection(db, 'kokurikulerAssessments'),
-        where('classId', '==', selectedClassId),
-        where('academicYear', '==', academicYear),
-        where('semester', '==', semester),
-        limit(200)
-      ),
-      (snap) => {
+        studentList.sort((a, b) => a.name.localeCompare(b.name));
+        setStudents(studentList);
+        setGrades(gradeSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentGrade, 'id'>) })));
+        setReports(reportSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentReport, 'id'>) })));
         setKokurikulerAssessments(
-          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<KokurikulerAssessment, 'id'>) }))
+          kokSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<KokurikulerAssessment, 'id'>) }))
         );
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'kokurikulerAssessments')
-    );
-
-    return () => {
-      unsubStudents();
-      unsubGrades();
-      unsubReports();
-      unsubKok();
+      } catch (err) {
+        if (isMounted) {
+          setErrorMsg(reportFirestoreActionError(err, OperationType.LIST, 'grades', 'Memuat leger nilai'));
+        }
+      }
     };
-  }, [authReady, userProfile, selectedClassId, academicYear, semester]);
+
+    void loadLegerData();
+    return () => {
+      isMounted = false;
+    };
+  }, [authReady, userProfile?.uid, selectedClassId, academicYear, semester]);
 
   const currentClass = classes.find((c) => c.id === selectedClassId);
 
@@ -202,12 +212,21 @@ export function LegerWorkspace() {
 
   const landscapeCss =
     paperSize === 'A4'
-      ? '@page { size: 297mm 210mm; margin: 10mm 12mm; }'
-      : '@page { size: 330mm 215mm; margin: 10mm 12mm; }';
+      ? '@page { size: 297mm 210mm; margin: 8mm 10mm; }'
+      : '@page { size: 330mm 215mm; margin: 8mm 10mm; }';
 
   return (
     <div className="space-y-5">
       <style>{landscapeCss}</style>
+
+      {errorMsg && (
+        <div className="no-print p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900 flex items-center justify-between gap-3">
+          <span>{errorMsg}</span>
+          <button type="button" onClick={() => setErrorMsg(null)} className="font-semibold underline shrink-0">
+            Tutup
+          </button>
+        </div>
+      )}
 
       {/* Toolbar */}
       <div className="no-print bg-white border border-slate-200 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -398,7 +417,7 @@ export function LegerWorkspace() {
           </table>
         )}
 
-        <div className="mt-6 grid grid-cols-2 gap-8 text-[10.5px] print-avoid-break">
+        <div className="mt-6 print:mt-3 grid grid-cols-2 gap-8 text-[10.5px] print-signature-block print-avoid-break">
           <div>
             <p>Mengetahui,</p>
             <p>{schoolSettings?.isPrincipalPlt ? 'Plt. Kepala Sekolah' : 'Kepala Sekolah'}</p>

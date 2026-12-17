@@ -11,10 +11,8 @@ import {
 import {
   collection,
   doc,
-  getDoc,
   getDocs,
   limit,
-  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -24,9 +22,15 @@ import {
   auth,
   BOOTSTRAPPED_ADMIN_EMAIL,
   db,
+  extractReadableFirestoreError,
+  getDocWithCacheFallback,
   handleFirestoreError,
   identifierToAuthEmail,
+  isOfflineOrTransientError,
+  isQuotaExceededError,
   OperationType,
+  USERNAME_EMAIL_DOMAIN,
+  withFirestoreRetry,
 } from '../lib/firebase';
 import { CURRICULUM_VERSION } from '../lib/kompetensi';
 import { syncCurriculumStructureToFirestore } from '../lib/curriculumSync';
@@ -41,6 +45,7 @@ interface AuthContextValue {
   unregisteredEmail: string | null;
   unauthorizedDomain: string | null;
   authError: string | null;
+  quotaExceeded: boolean;
   clearAuthError: () => void;
   loginWithGoogle: () => Promise<void>;
   loginWithUsername: (usernameOrEmail: string, password: string) => Promise<void>;
@@ -48,9 +53,122 @@ interface AuthContextValue {
   reloadVerificationStatus: () => Promise<void>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
+  refreshSchoolSettings: (forceServer?: boolean) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+
+const PROFILE_CACHE_PREFIX = 'erapor_profile_cache_v1_';
+const SETTINGS_CACHE_KEY = 'erapor_school_settings_cache_v1';
+const CACHE_TTL_MS = 15 * 60 * 1000;
+
+interface CachedProfileRecord {
+  profile: UserProfile;
+  cachedAt: number;
+}
+
+interface CachedSettingsRecord {
+  settings: SchoolSettings;
+  cachedAt: number;
+}
+
+function readCachedProfileRecord(uid: string): CachedProfileRecord | null {
+  if (typeof window === 'undefined' || !uid) return null;
+  try {
+    const raw = window.localStorage.getItem(`${PROFILE_CACHE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedProfileRecord> & Partial<UserProfile>;
+    if (parsed && parsed.profile && parsed.profile.uid === uid && parsed.profile.role) {
+      return {
+        profile: parsed.profile,
+        cachedAt: typeof parsed.cachedAt === 'number' ? parsed.cachedAt : 0,
+      };
+    }
+    if (parsed && parsed.uid === uid && parsed.role) {
+      return {
+        profile: parsed as UserProfile,
+        cachedAt: 0,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeCachedProfile(profile: UserProfile): void {
+  if (typeof window === 'undefined' || !profile.uid) return;
+  try {
+    const serializable: UserProfile = {
+      uid: profile.uid,
+      username: profile.username,
+      email: profile.email,
+      displayName: profile.displayName,
+      nip: profile.nip,
+      role: profile.role,
+      assignedClassId: profile.assignedClassId || '',
+      assignedClassIds: Array.isArray(profile.assignedClassIds) ? profile.assignedClassIds : [],
+      assignedSubjects: Array.isArray(profile.assignedSubjects) ? profile.assignedSubjects : [],
+      inviteId: profile.inviteId,
+      provisionedByAdmin: Boolean(profile.provisionedByAdmin),
+      isActive: Boolean(profile.isActive),
+    };
+    const record: CachedProfileRecord = {
+      profile: serializable,
+      cachedAt: Date.now(),
+    };
+    window.localStorage.setItem(`${PROFILE_CACHE_PREFIX}${profile.uid}`, JSON.stringify(record));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearCachedProfile(uid?: string): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    window.localStorage.removeItem(`${PROFILE_CACHE_PREFIX}${uid}`);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readCachedSchoolSettingsRecord(): CachedSettingsRecord | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedSettingsRecord> & Partial<SchoolSettings>;
+    if (parsed && parsed.settings && parsed.settings.schoolName) {
+      return {
+        settings: parsed.settings,
+        cachedAt: typeof parsed.cachedAt === 'number' ? parsed.cachedAt : 0,
+      };
+    }
+    if (parsed && parsed.schoolName) {
+      return {
+        settings: parsed as SchoolSettings,
+        cachedAt: 0,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeCachedSchoolSettings(settings: SchoolSettings): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const { updatedAt: _omitUpdatedAt, ...serializable } = settings;
+    const record: CachedSettingsRecord = {
+      settings: serializable as SchoolSettings,
+      cachedAt: Date.now(),
+    };
+    window.localStorage.setItem(SETTINGS_CACHE_KEY, JSON.stringify(record));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export const DEFAULT_SCHOOL_SETTINGS: Omit<SchoolSettings, 'updatedBy' | 'updatedAt'> = {
   id: 'main',
@@ -92,22 +210,51 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [unregisteredEmail, setUnregisteredEmail] = useState<string | null>(null);
   const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [quotaExceeded, setQuotaExceeded] = useState(false);
   const didSyncCurriculumRef = useRef(false);
 
   const clearAuthError = useCallback(() => {
     setAuthError(null);
     setUnauthorizedDomain(null);
+    setQuotaExceeded(false);
   }, []);
 
-  const resolveUserProfile = useCallback(async (user: User) => {
+  const resolveUserProfile = useCallback(async (user: User, options?: { forceServer?: boolean }) => {
     setNeedsEmailVerification(false);
     setUnregisteredEmail(null);
+    setQuotaExceeded(false);
+
+    const cachedRecord = readCachedProfileRecord(user.uid);
+    const isFreshCache =
+      !options?.forceServer &&
+      cachedRecord !== null &&
+      cachedRecord.profile.isActive &&
+      (user.emailVerified || Boolean(cachedRecord.profile.provisionedByAdmin)) &&
+      Date.now() - cachedRecord.cachedAt < CACHE_TTL_MS;
+
+    if (isFreshCache && cachedRecord) {
+      setUserProfile(cachedRecord.profile);
+      return;
+    }
 
     const userRef = doc(db, 'users', user.uid);
     let userSnap;
     try {
-      userSnap = await getDoc(userRef);
+      userSnap = await getDocWithCacheFallback(userRef);
     } catch (err) {
+      if (isQuotaExceededError(err) || isOfflineOrTransientError(err)) {
+        if (
+          cachedRecord &&
+          cachedRecord.profile.isActive &&
+          (user.emailVerified || cachedRecord.profile.provisionedByAdmin)
+        ) {
+          setUserProfile(cachedRecord.profile);
+          return;
+        }
+      }
+      if (isQuotaExceededError(err)) {
+        setQuotaExceeded(true);
+      }
       handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
     }
 
@@ -129,19 +276,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             },
             { merge: true }
           );
-          setUserProfile({
+          const resolvedAdmin: UserProfile = {
             ...data,
             uid: user.uid,
             role: 'admin',
             isActive: true,
             provisionedByAdmin: true,
-          });
+          };
+          writeCachedProfile(resolvedAdmin);
+          setUserProfile(resolvedAdmin);
           return;
         } catch (err) {
+          if (isQuotaExceededError(err)) {
+            if (data.role === 'admin' && data.isActive) {
+              const fallbackAdmin: UserProfile = { ...data, uid: user.uid };
+              writeCachedProfile(fallbackAdmin);
+              setUserProfile(fallbackAdmin);
+              return;
+            }
+            setQuotaExceeded(true);
+          }
           handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
         }
       }
       if (!data.isActive) {
+        clearCachedProfile(user.uid);
         setAuthError('Akun Anda sedang dinonaktifkan oleh Admin Sekolah.');
         setUserProfile(null);
         return;
@@ -152,11 +311,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUserProfile(null);
         return;
       }
-      setUserProfile({ ...data, uid: user.uid });
+      const resolvedProfile: UserProfile = { ...data, uid: user.uid };
+      writeCachedProfile(resolvedProfile);
+      setUserProfile(resolvedProfile);
       return;
     }
 
-    if (!user.emailVerified) {
+    const isLocalUsernameAccount = normalizedEmail.endsWith(`@${USERNAME_EMAIL_DOMAIN}`);
+    if (!user.emailVerified && !isLocalUsernameAccount) {
       setNeedsEmailVerification(true);
       setUserProfile(null);
       return;
@@ -180,7 +342,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
       try {
         await setDoc(userRef, newAdmin);
-        setUserProfile({
+        const resolvedAdmin: UserProfile = {
           uid: user.uid,
           username: 'admin',
           email: normalizedEmail,
@@ -192,8 +354,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           assignedSubjects: [],
           provisionedByAdmin: true,
           isActive: true,
-        });
+        };
+        writeCachedProfile(resolvedAdmin);
+        setUserProfile(resolvedAdmin);
       } catch (err) {
+        if (isQuotaExceededError(err)) {
+          setQuotaExceeded(true);
+        }
         handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}`);
       }
       return;
@@ -207,8 +374,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         where('email', '==', normalizedEmail),
         limit(1)
       );
-      inviteDocs = await getDocs(inviteQuery);
+      inviteDocs = await withFirestoreRetry(() => getDocs(inviteQuery), 1);
     } catch (err) {
+      if (isQuotaExceededError(err)) {
+        setQuotaExceeded(true);
+      }
       handleFirestoreError(err, OperationType.LIST, 'staffInvites');
     }
 
@@ -216,11 +386,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const inviteDoc = inviteDocs.docs[0];
       const invite = inviteDoc.data() as StaffInvite;
       if (!invite.isActive) {
+        clearCachedProfile(user.uid);
         setAuthError('Akun Anda belum diaktifkan oleh Admin Sekolah.');
         setUserProfile(null);
         return;
       }
 
+      const isProvisionedByAdmin = !user.emailVerified && isLocalUsernameAccount;
       const createdProfile: Record<string, unknown> = {
         uid: user.uid,
         username: invite.username || normalizedEmail.split('@')[0],
@@ -232,7 +404,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         assignedClassIds: Array.isArray(invite.assignedClassIds) ? invite.assignedClassIds.slice(0, 24) : [],
         assignedSubjects: Array.isArray(invite.assignedSubjects) ? invite.assignedSubjects.slice(0, 20) : [],
         inviteId: inviteDoc.id,
-        provisionedByAdmin: false,
+        provisionedByAdmin: isProvisionedByAdmin,
         isActive: true,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -240,7 +412,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       try {
         await setDoc(userRef, createdProfile);
-        setUserProfile({
+        const resolvedStaff: UserProfile = {
           uid: user.uid,
           username: String(createdProfile.username),
           email: normalizedEmail,
@@ -251,24 +423,90 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           assignedClassIds: Array.isArray(invite.assignedClassIds) ? invite.assignedClassIds : [],
           assignedSubjects: Array.isArray(invite.assignedSubjects) ? invite.assignedSubjects : [],
           inviteId: inviteDoc.id,
-          provisionedByAdmin: false,
+          provisionedByAdmin: isProvisionedByAdmin,
           isActive: true,
-        });
+        };
+        writeCachedProfile(resolvedStaff);
+        setUserProfile(resolvedStaff);
       } catch (err) {
+        if (isQuotaExceededError(err)) {
+          setQuotaExceeded(true);
+        }
         handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}`);
       }
       return;
     }
 
+    clearCachedProfile(user.uid);
     setUnregisteredEmail(normalizedEmail || 'Akun tidak terdaftar');
     setUserProfile(null);
   }, []);
+
+  const refreshSchoolSettings = useCallback(
+    async (forceServer = false) => {
+      if (!userProfile?.uid) return;
+      const cachedRecord = readCachedSchoolSettingsRecord();
+      if (
+        !forceServer &&
+        cachedRecord &&
+        Date.now() - cachedRecord.cachedAt < CACHE_TTL_MS
+      ) {
+        setSchoolSettings(cachedRecord.settings);
+        return;
+      }
+
+      const settingsRef = doc(db, 'schoolSettings', 'main');
+      try {
+        const snapshot = await getDocWithCacheFallback(settingsRef);
+        if (snapshot.exists()) {
+          const data = snapshot.data() as Omit<SchoolSettings, 'id'>;
+          const nextSettings: SchoolSettings = { id: snapshot.id, ...data };
+          setSchoolSettings(nextSettings);
+          writeCachedSchoolSettings(nextSettings);
+          if (
+            userProfile.role === 'admin' &&
+            data.curriculumVersion !== CURRICULUM_VERSION &&
+            !didSyncCurriculumRef.current
+          ) {
+            didSyncCurriculumRef.current = true;
+            void syncCurriculumStructureToFirestore({
+              uid: userProfile.uid,
+              defaultSchoolSettings: DEFAULT_SCHOOL_SETTINGS,
+            }).catch((err) => console.warn('Sync kurikulum gagal:', err));
+          }
+        } else {
+          const fallbackSettings: SchoolSettings = {
+            ...DEFAULT_SCHOOL_SETTINGS,
+            updatedBy: userProfile.uid,
+          };
+          setSchoolSettings(fallbackSettings);
+          if (userProfile.role === 'admin' && !didSyncCurriculumRef.current) {
+            didSyncCurriculumRef.current = true;
+            void syncCurriculumStructureToFirestore({
+              uid: userProfile.uid,
+              defaultSchoolSettings: DEFAULT_SCHOOL_SETTINGS,
+            }).catch((err) => console.warn('Sync kurikulum gagal:', err));
+          }
+        }
+      } catch (err) {
+        console.warn('Gagal memuat pengaturan sekolah dari Cloud, menggunakan cache lokal:', err);
+        setSchoolSettings(
+          cachedRecord?.settings || {
+            ...DEFAULT_SCHOOL_SETTINGS,
+            updatedBy: userProfile.uid,
+          }
+        );
+      }
+    },
+    [userProfile?.uid, userProfile?.role]
+  );
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       setAuthError(null);
       setUnauthorizedDomain(null);
+      setQuotaExceeded(false);
       if (!user) {
         setUserProfile(null);
         setSchoolSettings(null);
@@ -281,7 +519,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         await resolveUserProfile(user);
       } catch (err) {
-        setAuthError(err instanceof Error ? err.message : 'Gagal memuat profil pengguna.');
+        if (isQuotaExceededError(err)) {
+          setQuotaExceeded(true);
+        }
+        setAuthError(extractReadableFirestoreError(err, 'Memuat profil pengguna'));
       } finally {
         setAuthReady(true);
       }
@@ -291,56 +532,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [resolveUserProfile]);
 
   useEffect(() => {
-    if (!authReady || !firebaseUser || !userProfile) {
+    if (!authReady || !firebaseUser?.uid || !userProfile?.uid) {
       return;
     }
     if (!firebaseUser.emailVerified && !userProfile.provisionedByAdmin) {
       return;
     }
 
-    const settingsRef = doc(db, 'schoolSettings', 'main');
-    const unsubscribe = onSnapshot(
-      settingsRef,
-      (snapshot) => {
-        if (snapshot.exists()) {
-          const data = snapshot.data() as Omit<SchoolSettings, 'id'>;
-          setSchoolSettings({ id: snapshot.id, ...data });
-          if (
-            userProfile.role === 'admin' &&
-            data.curriculumVersion !== CURRICULUM_VERSION &&
-            !didSyncCurriculumRef.current
-          ) {
-            didSyncCurriculumRef.current = true;
-            void syncCurriculumStructureToFirestore({
-              uid: userProfile.uid,
-              defaultSchoolSettings: DEFAULT_SCHOOL_SETTINGS,
-            });
-          }
-        } else {
-          setSchoolSettings({
-            ...DEFAULT_SCHOOL_SETTINGS,
-            updatedBy: userProfile.uid,
-          });
-          if (userProfile.role === 'admin' && !didSyncCurriculumRef.current) {
-            didSyncCurriculumRef.current = true;
-            void syncCurriculumStructureToFirestore({
-              uid: userProfile.uid,
-              defaultSchoolSettings: DEFAULT_SCHOOL_SETTINGS,
-            });
-          }
-        }
-      },
-      (err) => {
-        handleFirestoreError(err, OperationType.GET, 'schoolSettings/main');
-      }
-    );
+    const cachedRecord = readCachedSchoolSettingsRecord();
+    if (cachedRecord) {
+      setSchoolSettings((prev) => prev || cachedRecord.settings);
+    }
 
-    return unsubscribe;
-  }, [authReady, firebaseUser, userProfile]);
+    void refreshSchoolSettings(false);
+  }, [
+    authReady,
+    firebaseUser?.uid,
+    firebaseUser?.emailVerified,
+    userProfile?.uid,
+    userProfile?.role,
+    userProfile?.provisionedByAdmin,
+    refreshSchoolSettings,
+  ]);
 
   const loginWithGoogle = async () => {
     setAuthError(null);
     setUnauthorizedDomain(null);
+    setQuotaExceeded(false);
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
     try {
@@ -364,6 +582,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const loginWithUsername = async (usernameOrEmail: string, password: string) => {
     setAuthError(null);
     setUnauthorizedDomain(null);
+    setQuotaExceeded(false);
     const { authEmail } = identifierToAuthEmail(usernameOrEmail);
     try {
       await signInWithEmailAndPassword(auth, authEmail, password);
@@ -392,21 +611,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const reloadVerificationStatus = async () => {
     if (!auth.currentUser) return;
     setAuthError(null);
-    await auth.currentUser.reload();
-    if (auth.currentUser.emailVerified) {
-      await resolveUserProfile(auth.currentUser);
-    } else {
-      setAuthError('Email Anda belum terverifikasi. Silakan klik tautan verifikasi di kotak masuk email Anda.');
+    setQuotaExceeded(false);
+    try {
+      await auth.currentUser.reload();
+      if (auth.currentUser.emailVerified) {
+        await resolveUserProfile(auth.currentUser);
+      } else {
+        setAuthError('Email Anda belum terverifikasi. Silakan klik tautan verifikasi di kotak masuk email Anda.');
+      }
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        setQuotaExceeded(true);
+      }
+      setAuthError(extractReadableFirestoreError(err, 'Memuat profil pengguna'));
     }
   };
 
   const refreshProfile = async () => {
     if (!auth.currentUser) return;
-    await resolveUserProfile(auth.currentUser);
+    setAuthError(null);
+    setQuotaExceeded(false);
+    try {
+      await resolveUserProfile(auth.currentUser, { forceServer: true });
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        setQuotaExceeded(true);
+      }
+      setAuthError(extractReadableFirestoreError(err, 'Memuat profil pengguna'));
+    }
   };
 
   const logout = async () => {
     setAuthError(null);
+    setQuotaExceeded(false);
     await signOut(auth);
   };
 
@@ -421,6 +658,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         unregisteredEmail,
         unauthorizedDomain,
         authError,
+        quotaExceeded,
         clearAuthError,
         loginWithGoogle,
         loginWithUsername,
@@ -428,6 +666,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         reloadVerificationStatus,
         logout,
         refreshProfile,
+        refreshSchoolSettings,
       }}
     >
       {children}

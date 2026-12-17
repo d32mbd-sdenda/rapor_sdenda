@@ -21,47 +21,97 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Hilangkan stamp/badge "Powered by Netlify" yang disuntikkan platform di pojok kanan bawah */
+[data-netlify-deploy-id],
+#netlify-drawer,
+.netlify-drawer,
+body > :not(#root)[id*="netlify" i],
+body > :not(#root)[class*="netlify" i],
+body > iframe[src*="netlify" i],
+body > a[href*="netlify.com"] {
+  display: none !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+@page {
+  size: 210mm 297mm;
+  margin: 8mm 10mm;
+}
+
 @media print {
+  html,
   body {
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
     background: #ffffff !important;
     color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 
-  .no-print {
+  /* Sembunyikan seluruh elemen non-cetak (navbar, sidebar, tombol, dialog, label lembar) */
+  .no-print,
+  aside,
+  nav,
+  header,
+  button,
+  [role="dialog"],
+  body > :not(#root) {
     display: none !important;
   }
 
   .print-only-container {
+    display: block !important;
     width: 100% !important;
     max-width: none !important;
     margin: 0 !important;
     padding: 0 !important;
     box-shadow: none !important;
     border: none !important;
+    background: #ffffff !important;
   }
 
   .print-page-break {
-    page-break-before: always;
-    break-before: page;
+    page-break-before: always !important;
+    break-before: page !important;
   }
 
-  .print-avoid-break {
-    page-break-inside: avoid;
-    break-inside: avoid;
-  }
-
-  .rapor-sheet-zoom {
-    zoom: 1 !important;
+  .print-avoid-break,
+  .print-signature-block,
+  .print-footer-container {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
   }
 
   .rapor-sheet-stage {
+    display: block !important;
     background: transparent !important;
     border: none !important;
+    border-radius: 0 !important;
     padding: 0 !important;
-    gap: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+
+  .rapor-sheet-zoom {
+    display: block !important;
+    zoom: 1 !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    line-height: 1.25 !important;
   }
 
   .rapor-page-wrapper {
+    display: block !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
     page-break-after: always !important;
     break-after: page !important;
   }
@@ -72,9 +122,64 @@
   }
 
   .rapor-sheet {
+    width: 100% !important;
     margin: 0 !important;
+    padding: 0 !important;
     border: none !important;
     border-radius: 0 !important;
     box-shadow: none !important;
+    line-height: 1.25 !important;
+  }
+
+  /* Padatkan jarak antar-sel tabel nilai & identitas siswa khusus saat cetak */
+  .rapor-meta-header {
+    margin-bottom: 5px !important;
+    font-size: 9pt !important;
+    line-height: 1.2 !important;
+  }
+
+  .rapor-meta-header td {
+    padding-top: 1px !important;
+    padding-bottom: 1px !important;
+  }
+
+  .rapor-identity-table {
+    font-size: 9pt !important;
+    line-height: 1.2 !important;
+  }
+
+  .rapor-identity-table td {
+    padding-top: 1.5px !important;
+    padding-bottom: 1.5px !important;
+    line-height: 1.2 !important;
+  }
+
+  .rapor-grades-table {
+    font-size: 8.75pt !important;
+    line-height: 1.22 !important;
+  }
+
+  .rapor-grades-table th,
+  .rapor-grades-table td {
+    padding-top: 4px !important;
+    padding-bottom: 4px !important;
+    line-height: 1.22 !important;
+  }
+
+  .rapor-closing-section {
+    font-size: 8.75pt !important;
+    line-height: 1.2 !important;
+  }
+
+  .rapor-closing-section th,
+  .rapor-closing-section td {
+    padding-top: 3px !important;
+    padding-bottom: 3px !important;
+    line-height: 1.2 !important;
+  }
+
+  .print-signature-block {
+    margin-top: 4px !important;
+    line-height: 1.2 !important;
   }
 }

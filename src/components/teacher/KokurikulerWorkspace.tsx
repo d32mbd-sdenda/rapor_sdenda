@@ -1,10 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Lock, Plus, Save, Sparkles, Trash2 } from 'lucide-react';
+import { AlertCircle, Lock, Plus, Save, Sparkles, Trash2 } from 'lucide-react';
 import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
   limit,
   onSnapshot,
   query,
@@ -13,7 +12,13 @@ import {
   where,
 } from 'firebase/firestore';
 import { useAuth } from '../../contexts/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import {
+  db,
+  getDocsWithCacheFallback,
+  getDocWithCacheFallback,
+  OperationType,
+  reportFirestoreActionError,
+} from '../../lib/firebase';
 import {
   buildKokurikulerNarrative,
   KOKURIKULER_8_DIMENSIONS,
@@ -58,49 +63,51 @@ export function KokurikulerWorkspace() {
   const [narrative, setNarrative] = useState('');
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const academicYear = schoolSettings?.academicYear || '2026/2027';
   const semester = schoolSettings?.semester || '1';
   const isLocked = Boolean(schoolSettings?.isGradesLocked) && userProfile?.role !== 'admin';
 
   useEffect(() => {
-    if (!authReady || !userProfile) return;
+    if (!authReady || !userProfile?.uid) return;
+    let isMounted = true;
 
     const loadClasses = async () => {
-      if (userProfile.role === 'admin') {
-        return onSnapshot(
-          query(collection(db, 'classes'), limit(100)),
-          (snap) => {
-            const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }));
-            list.sort((a, b) => a.gradeLevel - b.gradeLevel || a.name.localeCompare(b.name));
-            setClasses(list);
-            if (list.length > 0 && !selectedClassId) setSelectedClassId(list[0].id);
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'classes')
-        );
-      }
-
-      if (userProfile.role === 'wali_kelas' && userProfile.assignedClassId) {
-        const snap = await getDoc(doc(db, 'classes', userProfile.assignedClassId));
-        if (snap.exists()) {
-          const cls = { id: snap.id, ...(snap.data() as Omit<SchoolClass, 'id'>) };
-          setClasses([cls]);
-          setSelectedClassId(cls.id);
+      try {
+        if (userProfile.role === 'admin') {
+          const snap = await getDocsWithCacheFallback(query(collection(db, 'classes'), limit(100)), {
+            allowEmptyCache: true,
+          });
+          if (!isMounted) return;
+          const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }));
+          list.sort((a, b) => a.gradeLevel - b.gradeLevel || a.name.localeCompare(b.name));
+          setClasses(list);
+          if (list.length > 0 && !selectedClassId) setSelectedClassId(list[0].id);
+        } else if (userProfile.role === 'wali_kelas' && userProfile.assignedClassId) {
+          const snap = await getDocWithCacheFallback(doc(db, 'classes', userProfile.assignedClassId));
+          if (!isMounted) return;
+          if (snap.exists()) {
+            const cls = { id: snap.id, ...(snap.data() as Omit<SchoolClass, 'id'>) };
+            setClasses([cls]);
+            setSelectedClassId(cls.id);
+          }
+        }
+      } catch (err) {
+        if (isMounted) {
+          setErrorMsg(reportFirestoreActionError(err, OperationType.LIST, 'classes', 'Memuat daftar kelas'));
         }
       }
-      return undefined;
     };
 
-    const unsubPromise = loadClasses();
+    void loadClasses();
     return () => {
-      unsubPromise.then((fn) => {
-        if (typeof fn === 'function') fn();
-      });
+      isMounted = false;
     };
-  }, [authReady, userProfile]);
+  }, [authReady, userProfile?.uid, userProfile?.role, userProfile?.assignedClassId]);
 
   useEffect(() => {
-    if (!authReady || !userProfile || !selectedClassId) return;
+    if (!authReady || !userProfile?.uid || !selectedClassId) return;
 
     const unsubStudents = onSnapshot(
       query(collection(db, 'students'), where('classId', '==', selectedClassId), limit(100)),
@@ -110,11 +117,13 @@ export function KokurikulerWorkspace() {
           .filter((s) => s.isActive);
         list.sort((a, b) => a.name.localeCompare(b.name));
         setStudents(list);
-        if (list.length > 0 && !list.some((s) => s.id === selectedStudentId)) {
-          setSelectedStudentId(list[0].id);
-        }
+        setSelectedStudentId((prev) =>
+          list.length > 0 ? (list.some((s) => s.id === prev) ? prev : list[0].id) : ''
+        );
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'students')
+      (err) => {
+        setErrorMsg(reportFirestoreActionError(err, OperationType.LIST, 'students', 'Memuat daftar siswa'));
+      }
     );
 
     const unsubActivities = onSnapshot(
@@ -134,7 +143,9 @@ export function KokurikulerWorkspace() {
           setSelectedActivityId('');
         }
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'kokurikulerActivities')
+      (err) => {
+        setErrorMsg(reportFirestoreActionError(err, OperationType.LIST, 'kokurikulerActivities', 'Memuat kegiatan kokurikuler'));
+      }
     );
 
     const unsubAssessments = onSnapshot(
@@ -148,7 +159,9 @@ export function KokurikulerWorkspace() {
       (snap) => {
         setAssessments(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<KokurikulerAssessment, 'id'>) })));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'kokurikulerAssessments')
+      (err) => {
+        setErrorMsg(reportFirestoreActionError(err, OperationType.LIST, 'kokurikulerAssessments', 'Memuat penilaian kokurikuler'));
+      }
     );
 
     return () => {
@@ -156,7 +169,7 @@ export function KokurikulerWorkspace() {
       unsubActivities();
       unsubAssessments();
     };
-  }, [authReady, userProfile, selectedClassId, academicYear, semester]);
+  }, [authReady, userProfile?.uid, selectedClassId, academicYear, semester]);
 
   const activeActivity = activities.find((a) => a.id === selectedActivityId);
 
@@ -179,7 +192,7 @@ export function KokurikulerWorkspace() {
       setScoreDrafts(initialScores);
       setNarrative(buildKokurikulerNarrative(activeActivity.title, 'Sangat Baik', initialScores));
     }
-  }, [activeActivity?.id, selectedStudentId, assessments.length]);
+  }, [activeActivity?.id, selectedStudentId, assessments]);
 
   const handleRegenerateNarrative = (
     nextOverall: KokurikulerOverallPredicate,
@@ -192,6 +205,8 @@ export function KokurikulerWorkspace() {
   const handleCreateActivity = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!userProfile || !selectedClassId || isLocked || !actTitle.trim()) return;
+    setErrorMsg(null);
+    setFeedback(null);
     const activityId = `kok_${Date.now()}`;
     try {
       await setDoc(doc(db, 'kokurikulerActivities', activityId), {
@@ -211,17 +226,32 @@ export function KokurikulerWorkspace() {
       setSelectedActivityId(activityId);
       setFeedback('Kegiatan Kokurikuler berhasil dibuat.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `kokurikulerActivities/${activityId}`);
+      setErrorMsg(
+        reportFirestoreActionError(
+          err,
+          OperationType.CREATE,
+          `kokurikulerActivities/${activityId}`,
+          'Membuat kegiatan kokurikuler'
+        )
+      );
     }
   };
 
   const handleDeleteActivity = async (activityId: string) => {
     if (isLocked) return;
+    setErrorMsg(null);
     try {
       await deleteDoc(doc(db, 'kokurikulerActivities', activityId));
       setFeedback('Kegiatan Kokurikuler dihapus.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `kokurikulerActivities/${activityId}`);
+      setErrorMsg(
+        reportFirestoreActionError(
+          err,
+          OperationType.DELETE,
+          `kokurikulerActivities/${activityId}`,
+          'Menghapus kegiatan kokurikuler'
+        )
+      );
     }
   };
 
@@ -230,6 +260,7 @@ export function KokurikulerWorkspace() {
     if (!userProfile || !activeActivity || !selectedStudentId || isLocked) return;
     setSaving(true);
     setFeedback(null);
+    setErrorMsg(null);
     const assessmentId = `${activeActivity.id}_${selectedStudentId}`;
     try {
       await setDoc(doc(db, 'kokurikulerAssessments', assessmentId), {
@@ -246,7 +277,14 @@ export function KokurikulerWorkspace() {
       });
       setFeedback('Nilai Kokurikuler siswa berhasil disimpan ke Cloud.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `kokurikulerAssessments/${assessmentId}`);
+      setErrorMsg(
+        reportFirestoreActionError(
+          err,
+          OperationType.WRITE,
+          `kokurikulerAssessments/${assessmentId}`,
+          'Menyimpan penilaian kokurikuler'
+        )
+      );
     } finally {
       setSaving(false);
     }
@@ -307,10 +345,22 @@ export function KokurikulerWorkspace() {
         )}
       </div>
 
+      {errorMsg && (
+        <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900 flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
+          </div>
+          <button type="button" onClick={() => setErrorMsg(null)} className="font-semibold underline shrink-0">
+            Tutup
+          </button>
+        </div>
+      )}
+
       {feedback && (
-        <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center justify-between">
+        <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center justify-between gap-3">
           <span>{feedback}</span>
-          <button type="button" onClick={() => setFeedback(null)} className="font-semibold underline">
+          <button type="button" onClick={() => setFeedback(null)} className="font-semibold underline shrink-0">
             Tutup
           </button>
         </div>

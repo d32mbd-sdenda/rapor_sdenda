@@ -79,7 +79,7 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex">
+    <div className="min-h-screen bg-slate-50 flex print:block print:min-h-0 print:bg-white">
       {/* Desktop Sidebar */}
       <aside className="no-print hidden lg:flex lg:w-64 lg:flex-col bg-white border-r border-slate-200 shrink-0">
         <div className="h-16 px-5 border-b border-slate-200 flex items-center gap-3">
@@ -200,7 +200,7 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
       )}
 
       {/* Main Workspace */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 print:block">
         <header className="no-print h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -249,7 +249,7 @@ export function AppShell({ activeSection, onSelectSection, children }: AppShellP
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto print:p-0 print:m-0 print:max-w-none print:block">
           {children}
         </main>
       </div>

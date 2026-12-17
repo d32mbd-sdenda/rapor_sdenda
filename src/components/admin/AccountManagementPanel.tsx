@@ -1,11 +1,10 @@
-import React, { useEffect, useState } from 'react';
-import { Info, KeyRound, Trash2, UserPlus } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Info, KeyRound, Pencil, Trash2, UserPlus, X } from 'lucide-react';
 import {
   collection,
   deleteDoc,
   doc,
   limit,
-  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -16,10 +15,11 @@ import { useAuth } from '../../contexts/AuthContext';
 import {
   db,
   encodeEmailToDocId,
-  handleFirestoreError,
+  getDocsWithCacheFallback,
   identifierToAuthEmail,
   OperationType,
   provisionTeacherUsernameAccount,
+  reportFirestoreActionError,
 } from '../../lib/firebase';
 import { SchoolClass, StaffInvite, Subject, UserProfile, UserRole } from '../../types/erapor';
 
@@ -38,58 +38,51 @@ export function AccountManagementPanel() {
   const [assignedClassId, setAssignedClassId] = useState('');
   const [assignedClassIds, setAssignedClassIds] = useState<string[]>([]);
   const [assignedSubjects, setAssignedSubjects] = useState<string[]>([]);
+  const [editingInviteId, setEditingInviteId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
 
+  const loadAccountData = useCallback(async () => {
+    if (!authReady || !userProfile?.uid) return;
+    try {
+      const [classSnap, subjectSnap, inviteSnap, userSnap] = await Promise.all([
+        getDocsWithCacheFallback(query(collection(db, 'classes'), limit(100)), { allowEmptyCache: true }),
+        getDocsWithCacheFallback(
+          query(collection(db, 'subjects'), where('order', '>=', 0), limit(100)),
+          { allowEmptyCache: true }
+        ),
+        getDocsWithCacheFallback(query(collection(db, 'staffInvites'), limit(200)), { allowEmptyCache: true }),
+        getDocsWithCacheFallback(query(collection(db, 'users'), limit(200)), { allowEmptyCache: true }),
+      ]);
+
+      const classList = classSnap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<SchoolClass, 'id'>),
+      }));
+      classList.sort((a, b) => a.gradeLevel - b.gradeLevel || a.name.localeCompare(b.name));
+      setClasses(classList);
+      setAssignedClassId((prev) => prev || (classList[0]?.id ?? ''));
+
+      const subjectList = subjectSnap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<Subject, 'id'>),
+      }));
+      subjectList.sort((a, b) => a.order - b.order);
+      setSubjects(subjectList);
+
+      setInvites(inviteSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StaffInvite, 'id'>) })));
+      setActiveUsers(userSnap.docs.map((d) => ({ ...(d.data() as UserProfile), uid: d.id })));
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: reportFirestoreActionError(err, OperationType.LIST, 'staffInvites', 'Memuat manajemen akun'),
+      });
+    }
+  }, [authReady, userProfile?.uid]);
+
   useEffect(() => {
-    if (!authReady || !userProfile) return;
-
-    const unsubInvites = onSnapshot(
-      query(collection(db, 'staffInvites'), limit(200)),
-      (snap) => {
-        setInvites(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StaffInvite, 'id'>) })));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'staffInvites')
-    );
-
-    const unsubUsers = onSnapshot(
-      query(collection(db, 'users'), limit(200)),
-      (snap) => {
-        setActiveUsers(snap.docs.map((d) => ({ ...(d.data() as UserProfile), uid: d.id })));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'users')
-    );
-
-    const unsubClasses = onSnapshot(
-      query(collection(db, 'classes'), limit(100)),
-      (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }));
-        list.sort((a, b) => a.gradeLevel - b.gradeLevel || a.name.localeCompare(b.name));
-        setClasses(list);
-        if (list.length > 0 && !assignedClassId) {
-          setAssignedClassId(list[0].id);
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'classes')
-    );
-
-    const unsubSubjects = onSnapshot(
-      query(collection(db, 'subjects'), where('order', '>=', 0), limit(100)),
-      (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Subject, 'id'>) }));
-        list.sort((a, b) => a.order - b.order);
-        setSubjects(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'subjects')
-    );
-
-    return () => {
-      unsubInvites();
-      unsubUsers();
-      unsubClasses();
-      unsubSubjects();
-    };
-  }, [authReady, userProfile]);
+    void loadAccountData();
+  }, [loadAccountData]);
 
   const parsedIdentifier = identifierToAuthEmail(usernameInput);
 
@@ -105,6 +98,32 @@ export function AccountManagementPanel() {
     );
   };
 
+  const resetForm = () => {
+    setEditingInviteId(null);
+    setUsernameInput('');
+    setPassword('');
+    setDisplayName('');
+    setNip('');
+    setRole('wali_kelas');
+    setAssignedClassId(classes[0]?.id || '');
+    setAssignedClassIds([]);
+    setAssignedSubjects([]);
+  };
+
+  const handleStartEdit = (inv: StaffInvite) => {
+    setFeedback(null);
+    setEditingInviteId(inv.id);
+    setDisplayName(inv.displayName);
+    setNip(inv.nip || '');
+    setRole(inv.role);
+    setUsernameInput(inv.email.endsWith('@erapor-sd.local') ? inv.username || inv.email.split('@')[0] : inv.email);
+    setPassword('');
+    setAssignedClassId(inv.assignedClassId || classes[0]?.id || '');
+    setAssignedClassIds(Array.isArray(inv.assignedClassIds) ? inv.assignedClassIds : []);
+    setAssignedSubjects(Array.isArray(inv.assignedSubjects) ? inv.assignedSubjects : []);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleCreateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!userProfile || !displayName.trim()) return;
@@ -118,14 +137,32 @@ export function AccountManagementPanel() {
       return;
     }
 
-    const existingInvite = invites.find(
-      (i) => i.email.toLowerCase() === authEmail || (i.username && i.username.toLowerCase() === username)
-    );
+    const existingInvite =
+      (editingInviteId ? invites.find((i) => i.id === editingInviteId) : undefined) ||
+      invites.find(
+        (i) => i.email.toLowerCase() === authEmail || (i.username && i.username.toLowerCase() === username)
+      );
 
     if (!isRawEmail && !existingInvite && password.trim().length < 6) {
       setFeedback({
         type: 'error',
         text: 'Untuk akun Username baru, kata sandi awal wajib diisi minimal 6 karakter agar guru dapat langsung login.',
+      });
+      return;
+    }
+
+    if (role === 'wali_kelas' && !assignedClassId) {
+      setFeedback({
+        type: 'error',
+        text: 'Pilih kelas yang diampu untuk akun Wali Kelas.',
+      });
+      return;
+    }
+
+    if (role === 'guru_mapel' && (assignedClassIds.length === 0 || assignedSubjects.length === 0)) {
+      setFeedback({
+        type: 'error',
+        text: 'Pilih minimal 1 kelas dan 1 mata pelajaran untuk Guru Mapel.',
       });
       return;
     }
@@ -179,6 +216,7 @@ export function AccountManagementPanel() {
         });
       }
 
+      let syncedUid = provisionedUid;
       if (provisionedUid) {
         await setDoc(doc(db, 'users', provisionedUid), {
           uid: provisionedUid,
@@ -203,6 +241,7 @@ export function AccountManagementPanel() {
             (u.username && u.username.toLowerCase() === username)
         );
         if (existingUser) {
+          syncedUid = existingUser.uid;
           await updateDoc(doc(db, 'users', existingUser.uid), {
             username: basePayload.username,
             displayName: basePayload.displayName,
@@ -211,6 +250,9 @@ export function AccountManagementPanel() {
             assignedClassId: basePayload.assignedClassId,
             assignedClassIds: basePayload.assignedClassIds,
             assignedSubjects: basePayload.assignedSubjects,
+            provisionedByAdmin:
+              authEmail.endsWith('@erapor-sd.local') || Boolean(existingUser.provisionedByAdmin),
+            isActive: true,
             updatedAt: serverTimestamp(),
           });
         }
@@ -218,24 +260,24 @@ export function AccountManagementPanel() {
 
       if (role === 'wali_kelas' && assignedClassId) {
         await updateDoc(doc(db, 'classes', assignedClassId), {
+          ...(syncedUid ? { waliKelasUid: syncedUid } : {}),
           waliKelasName: basePayload.displayName,
           waliKelasNip: basePayload.nip,
           updatedAt: serverTimestamp(),
         });
       }
 
-      setUsernameInput('');
-      setPassword('');
-      setDisplayName('');
-      setNip('');
-      setAssignedClassIds([]);
-      setAssignedSubjects([]);
+      resetForm();
+      await loadAccountData();
       setFeedback({
         type: noticeType,
-        text: `Akun guru ${basePayload.displayName} (@${basePayload.username}) berhasil disimpan.${authNotice}`,
+        text: `Akun guru ${basePayload.displayName} (@${basePayload.username}) berhasil ${existingInvite ? 'diperbarui' : 'disimpan'}.${authNotice}`,
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `staffInvites/${inviteId}`);
+      setFeedback({
+        type: 'error',
+        text: reportFirestoreActionError(err, OperationType.WRITE, `staffInvites/${inviteId}`, 'Menyimpan akun guru'),
+      });
     } finally {
       setSubmitting(false);
     }
@@ -252,12 +294,19 @@ export function AccountManagementPanel() {
       if (matchedUser && matchedUser.uid !== userProfile?.uid) {
         await deleteDoc(doc(db, 'users', matchedUser.uid));
       }
+      if (editingInviteId === inv.id) {
+        resetForm();
+      }
+      await loadAccountData();
       setFeedback({
         type: 'success',
         text: `Akses akun ${inv.displayName} telah dihapus.`,
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `staffInvites/${inv.id}`);
+      setFeedback({
+        type: 'error',
+        text: reportFirestoreActionError(err, OperationType.DELETE, `staffInvites/${inv.id}`, 'Menghapus akun guru'),
+      });
     }
   };
 
@@ -291,9 +340,21 @@ export function AccountManagementPanel() {
       )}
 
       <form onSubmit={handleCreateAccount} className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-        <h2 className="font-display text-base font-bold text-slate-900">
-          Daftarkan Akun Guru & Penugasan
-        </h2>
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="font-display text-base font-bold text-slate-900">
+            {editingInviteId ? 'Edit Penugasan & Profil Guru' : 'Daftarkan Akun Guru & Penugasan'}
+          </h2>
+          {editingInviteId && (
+            <button
+              type="button"
+              onClick={resetForm}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg"
+            >
+              <X className="w-3.5 h-3.5" />
+              Batal Edit
+            </button>
+          )}
+        </div>
 
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
           <div>
@@ -336,12 +397,13 @@ export function AccountManagementPanel() {
             <input
               type="text"
               required
+              disabled={Boolean(editingInviteId)}
               autoCapitalize="none"
               autoCorrect="off"
               value={usernameInput}
               onChange={(e) => setUsernameInput(e.target.value)}
               placeholder="guru4a"
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono-num disabled:bg-slate-100 disabled:text-slate-500"
             />
             {usernameInput.trim().length > 0 && (
               <p className="mt-1 text-[11px] text-slate-500 font-mono-num">
@@ -353,17 +415,23 @@ export function AccountManagementPanel() {
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              Kata Sandi Awal (Min. 6 karakter)
+              {editingInviteId ? 'Kata Sandi (Opsional saat edit)' : 'Kata Sandi Awal (Min. 6 karakter)'}
             </label>
             <div className="relative">
               <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="password"
                 minLength={6}
-                required={!parsedIdentifier.isRawEmail}
+                required={!parsedIdentifier.isRawEmail && !editingInviteId}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder={parsedIdentifier.isRawEmail ? 'Opsional jika login Google' : 'Minimal 6 karakter'}
+                placeholder={
+                  editingInviteId
+                    ? 'Kosongkan jika tidak mengubah akun Auth'
+                    : parsedIdentifier.isRawEmail
+                    ? 'Opsional jika login Google'
+                    : 'Minimal 6 karakter'
+                }
                 className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg"
               />
             </div>
@@ -441,14 +509,27 @@ export function AccountManagementPanel() {
           </div>
         )}
 
-        <div className="flex justify-end">
+        <div className="flex justify-end gap-2">
+          {editingInviteId && (
+            <button
+              type="button"
+              onClick={resetForm}
+              className="px-4 py-2.5 text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+            >
+              Batal
+            </button>
+          )}
           <button
             type="submit"
             disabled={submitting}
             className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors disabled:opacity-60"
           >
             <UserPlus className="w-4 h-4" />
-            {submitting ? 'Menyimpan...' : 'Daftarkan Akun Guru'}
+            {submitting
+              ? 'Menyimpan...'
+              : editingInviteId
+              ? 'Simpan Perubahan Penugasan'
+              : 'Daftarkan Akun Guru'}
           </button>
         </div>
       </form>
@@ -524,12 +605,22 @@ export function AccountManagementPanel() {
                           <span className="text-slate-500">Siap Login</span>
                         )}
                       </td>
-                      <td className="py-2.5 px-4 text-right">
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => handleStartEdit(inv)}
+                          className="p-1.5 text-slate-400 hover:text-sky-600 rounded mr-1"
+                          aria-label={`Edit ${inv.displayName}`}
+                          title="Edit penugasan kelas/mapel"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleDeleteInvite(inv)}
                           className="p-1.5 text-slate-400 hover:text-red-600 rounded"
                           aria-label={`Hapus ${inv.displayName}`}
+                          title="Hapus akun"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>

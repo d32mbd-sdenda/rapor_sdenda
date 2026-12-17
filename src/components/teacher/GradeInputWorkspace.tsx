@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  AlertTriangle,
   Check,
   Download,
   FileSpreadsheet,
@@ -14,7 +16,6 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
   limit,
   onSnapshot,
   query,
@@ -24,7 +25,14 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { useAuth } from '../../contexts/AuthContext';
-import { db, handleFirestoreError, OperationType, slugifyAcademicYear } from '../../lib/firebase';
+import {
+  db,
+  getDocsWithCacheFallback,
+  getDocWithCacheFallback,
+  OperationType,
+  reportFirestoreActionError,
+  slugifyAcademicYear,
+} from '../../lib/firebase';
 import {
   downloadGradeTemplateXlsx,
   downloadTpTemplateXlsx,
@@ -77,6 +85,7 @@ export function GradeInputWorkspace() {
 
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Excel import states
   const tpFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -88,89 +97,110 @@ export function GradeInputWorkspace() {
 
   const [gradeImportPreview, setGradeImportPreview] = useState<ParsedGradeImportRow[]>([]);
   const [gradeImportUnmatched, setGradeImportUnmatched] = useState<string[]>([]);
+  const [gradeImportWarnings, setGradeImportWarnings] = useState<string[]>([]);
   const [gradeImportErrors, setGradeImportErrors] = useState<string[]>([]);
 
   const academicYear = schoolSettings?.academicYear || '2026/2027';
   const semester = schoolSettings?.semester || '1';
   const isLocked = Boolean(schoolSettings?.isGradesLocked) && userProfile?.role !== 'admin';
 
+  const assignedClassIdsKey = (userProfile?.assignedClassIds || []).join(',');
+  const assignedSubjectsKey = (userProfile?.assignedSubjects || []).join(',');
+
   // Load allowed classes & subjects based on RBAC
   useEffect(() => {
-    if (!authReady || !userProfile) return;
+    if (!authReady || !userProfile?.uid) return;
+    let isMounted = true;
+    setErrorMsg(null);
 
-    const loadClasses = async () => {
+    const loadClassesAndSubjects = async () => {
       try {
         if (userProfile.role === 'admin') {
-          const unsub = onSnapshot(
-            query(collection(db, 'classes'), limit(100)),
-            (snap) => {
-              const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }));
-              list.sort((a, b) => a.gradeLevel - b.gradeLevel || a.name.localeCompare(b.name));
-              setClasses(list);
-              if (list.length > 0 && !selectedClassId) setSelectedClassId(list[0].id);
-            },
-            (err) => handleFirestoreError(err, OperationType.LIST, 'classes')
+          const snap = await getDocsWithCacheFallback(query(collection(db, 'classes'), limit(100)), {
+            allowEmptyCache: true,
+          });
+          if (!isMounted) return;
+          const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }));
+          list.sort((a, b) => a.gradeLevel - b.gradeLevel || a.name.localeCompare(b.name));
+          setClasses(list);
+          setSelectedClassId((prev) =>
+            list.length > 0 ? (list.some((c) => c.id === prev) ? prev : list[0].id) : ''
           );
-          return unsub;
-        }
-
-        if (userProfile.role === 'wali_kelas' && userProfile.assignedClassId) {
-          const snap = await getDoc(doc(db, 'classes', userProfile.assignedClassId));
+        } else if (userProfile.role === 'wali_kelas' && userProfile.assignedClassId) {
+          const snap = await getDocWithCacheFallback(doc(db, 'classes', userProfile.assignedClassId));
+          if (!isMounted) return;
           if (snap.exists()) {
             const cls = { id: snap.id, ...(snap.data() as Omit<SchoolClass, 'id'>) };
             setClasses([cls]);
             setSelectedClassId(cls.id);
+          } else {
+            setClasses([]);
+            setSelectedClassId('');
           }
-          return;
-        }
-
-        if (userProfile.role === 'guru_mapel' && (userProfile.assignedClassIds || []).length > 0) {
+        } else if (userProfile.role === 'guru_mapel' && (userProfile.assignedClassIds || []).length > 0) {
           const ids = userProfile.assignedClassIds || [];
-          const docs = await Promise.all(ids.map((cid) => getDoc(doc(db, 'classes', cid))));
+          const docs = await Promise.all(
+            ids.map((cid) => getDocWithCacheFallback(doc(db, 'classes', cid)).catch(() => null))
+          );
+          if (!isMounted) return;
           const list = docs
-            .filter((d) => d.exists())
+            .filter((d): d is NonNullable<typeof d> => Boolean(d && d.exists()))
             .map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }));
           list.sort((a, b) => a.gradeLevel - b.gradeLevel || a.name.localeCompare(b.name));
           setClasses(list);
-          if (list.length > 0 && !selectedClassId) setSelectedClassId(list[0].id);
+          setSelectedClassId((prev) =>
+            list.length > 0 ? (list.some((c) => c.id === prev) ? prev : list[0].id) : ''
+          );
+        } else {
+          setClasses([]);
+          setSelectedClassId('');
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.GET, 'classes');
+        if (isMounted) {
+          setErrorMsg(reportFirestoreActionError(err, OperationType.GET, 'classes', 'Memuat data kelas'));
+        }
       }
-    };
 
-    const unsubPromise = loadClasses();
-
-    const unsubSubjects = onSnapshot(
-      query(collection(db, 'subjects'), where('order', '>=', 0), limit(100)),
-      (snap) => {
-        let list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Subject, 'id'>) }));
+      try {
+        const subjectSnap = await getDocsWithCacheFallback(
+          query(collection(db, 'subjects'), where('order', '>=', 0), limit(100)),
+          { allowEmptyCache: true }
+        );
+        if (!isMounted) return;
+        let list = subjectSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Subject, 'id'>) }));
         if (userProfile.role === 'guru_mapel') {
           const allowed = userProfile.assignedSubjects || [];
           list = list.filter((s) => allowed.includes(s.id));
         }
         list.sort((a, b) => a.order - b.order);
         setSubjects(list);
-        if (list.length > 0 && !selectedSubjectId) {
-          setSelectedSubjectId(list[0].id);
+        setSelectedSubjectId((prev) =>
+          list.length > 0 ? (list.some((s) => s.id === prev) ? prev : list[0].id) : ''
+        );
+      } catch (err) {
+        if (isMounted) {
+          setErrorMsg(reportFirestoreActionError(err, OperationType.LIST, 'subjects', 'Memuat mata pelajaran'));
         }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'subjects')
-    );
-
-    return () => {
-      unsubSubjects();
-      if (unsubPromise) {
-        unsubPromise.then((fn) => {
-          if (typeof fn === 'function') fn();
-        });
       }
     };
-  }, [authReady, userProfile]);
+
+    void loadClassesAndSubjects();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [
+    authReady,
+    userProfile?.uid,
+    userProfile?.role,
+    userProfile?.assignedClassId,
+    assignedClassIdsKey,
+    assignedSubjectsKey,
+  ]);
 
   // Subscribe to students in selected class
   useEffect(() => {
-    if (!authReady || !userProfile || !selectedClassId) {
+    if (!authReady || !userProfile?.uid || !selectedClassId) {
       setStudents([]);
       return;
     }
@@ -189,14 +219,16 @@ export function GradeInputWorkspace() {
         list.sort((a, b) => a.name.localeCompare(b.name));
         setStudents(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'students')
+      (err) => {
+        setErrorMsg(reportFirestoreActionError(err, OperationType.LIST, 'students', 'Memuat daftar siswa'));
+      }
     );
     return unsub;
-  }, [authReady, userProfile, selectedClassId]);
+  }, [authReady, userProfile?.uid, selectedClassId]);
 
   // Subscribe to TPs & Grades for (selectedClassId, selectedSubjectId, academicYear, semester)
   useEffect(() => {
-    if (!authReady || !userProfile || !selectedClassId || !selectedSubjectId) {
+    if (!authReady || !userProfile?.uid || !selectedClassId || !selectedSubjectId) {
       setTps([]);
       setSavedGrades([]);
       return;
@@ -217,7 +249,9 @@ export function GradeInputWorkspace() {
         list.sort((a, b) => a.order - b.order);
         setTps(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'learningObjectives')
+      (err) => {
+        setErrorMsg(reportFirestoreActionError(err, OperationType.LIST, 'learningObjectives', 'Memuat Tujuan Pembelajaran'));
+      }
     );
 
     const gradesQuery = query(
@@ -234,22 +268,26 @@ export function GradeInputWorkspace() {
         const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentGrade, 'id'>) }));
         setSavedGrades(list);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'grades')
+      (err) => {
+        setErrorMsg(reportFirestoreActionError(err, OperationType.LIST, 'grades', 'Memuat daftar nilai'));
+      }
     );
 
     return () => {
       unsubTps();
       unsubGrades();
     };
-  }, [authReady, userProfile, selectedClassId, selectedSubjectId, academicYear, semester]);
+  }, [authReady, userProfile?.uid, selectedClassId, selectedSubjectId, academicYear, semester]);
 
   // Reset drafts & pending excel previews cleanly when class/subject changes
   useEffect(() => {
     setDrafts({});
+    setErrorMsg(null);
     setTpImportPreview([]);
     setTpImportErrors([]);
     setGradeImportPreview([]);
     setGradeImportUnmatched([]);
+    setGradeImportWarnings([]);
     setGradeImportErrors([]);
   }, [selectedClassId, selectedSubjectId]);
 
@@ -373,7 +411,13 @@ export function GradeInputWorkspace() {
     e.preventDefault();
     if (!userProfile || !selectedClassId || !selectedSubjectId || isLocked) return;
     if (!tpCode.trim() || !tpScope.trim() || !tpDesc.trim()) return;
+    if (tps.length >= 50) {
+      setErrorMsg('Maksimal 50 Tujuan Pembelajaran (TP) per mata pelajaran.');
+      return;
+    }
 
+    setErrorMsg(null);
+    setFeedback(null);
     const tpId = `tp_${Date.now()}`;
     try {
       await setDoc(doc(db, 'learningObjectives', tpId), {
@@ -393,32 +437,64 @@ export function GradeInputWorkspace() {
       setTpDesc('');
       setFeedback('Tujuan Pembelajaran (TP) berhasil ditambahkan.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `learningObjectives/${tpId}`);
+      setErrorMsg(
+        reportFirestoreActionError(
+          err,
+          OperationType.CREATE,
+          `learningObjectives/${tpId}`,
+          'Menambahkan Tujuan Pembelajaran'
+        )
+      );
     }
   };
 
   const handleDeleteTp = async (tpId: string) => {
     if (isLocked) return;
+    setErrorMsg(null);
     try {
       await deleteDoc(doc(db, 'learningObjectives', tpId));
+      setFeedback('Tujuan Pembelajaran dihapus.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `learningObjectives/${tpId}`);
+      setErrorMsg(
+        reportFirestoreActionError(
+          err,
+          OperationType.DELETE,
+          `learningObjectives/${tpId}`,
+          'Menghapus Tujuan Pembelajaran'
+        )
+      );
     }
   };
 
-  const saveDraftsToCloud = async (sourceDrafts: Record<string, DraftGradeRow>, forceAll = false) => {
-    if (!userProfile || !selectedClassId || !selectedSubjectId || isLocked) return;
+  const saveDraftsToCloud = async (
+    sourceDrafts: Record<string, DraftGradeRow>,
+    forceAll = false
+  ): Promise<boolean> => {
+    if (!userProfile || !selectedClassId || !selectedSubjectId) {
+      setErrorMsg('Pilih kelas dan mata pelajaran terlebih dahulu sebelum menyimpan nilai.');
+      return false;
+    }
+    if (isLocked) {
+      setErrorMsg('Input nilai sedang dikunci oleh Admin Sekolah.');
+      return false;
+    }
     const currentClass = classes.find((c) => c.id === selectedClassId);
     const currentSubject = subjects.find((s) => s.id === selectedSubjectId);
-    if (!currentClass || !currentSubject) return;
+    if (!currentClass || !currentSubject) {
+      setErrorMsg('Data kelas atau mata pelajaran tidak ditemukan atau tidak termasuk penugasan Anda.');
+      return false;
+    }
 
     setSaving(true);
     setFeedback(null);
+    setErrorMsg(null);
 
     try {
-      const batch = writeBatch(db);
       const yearSlug = slugifyAcademicYear(academicYear);
       let gradedCount = 0;
+
+      const payloads: Array<{ id: string; data: Record<string, unknown> }> = [];
+      const savedIds: string[] = [];
 
       students.forEach((student) => {
         const row = sourceDrafts[student.id];
@@ -427,59 +503,81 @@ export function GradeInputWorkspace() {
         const hasAnyScore = finalScore > 0 || tpScores.length > 0;
         if (hasAnyScore) gradedCount += 1;
 
-        if (forceAll || row.dirty || hasAnyScore) {
+        if (forceAll || row.dirty) {
           const gradeId = `${yearSlug}_${semester}_${selectedClassId}_${selectedSubjectId}_${student.id}`;
           const desc =
             row.competencyDescription.trim() ||
             buildCompetencyDescription(student.name, tps, tpScores, finalScore).competencyDescription;
 
-          batch.set(doc(db, 'grades', gradeId), {
-            academicYear,
-            semester,
-            classId: selectedClassId,
-            subjectId: selectedSubjectId,
-            studentId: student.id,
-            tpScores: tpScores.slice(0, 15),
-            formativeAvg,
-            summativeScore: summative,
-            finalScore,
-            highestTpDesc: (row.highestTpDesc || '').slice(0, 350),
-            lowestTpDesc: (row.lowestTpDesc || '').slice(0, 350),
-            competencyDescription: desc.slice(0, 800),
-            teacherUid: userProfile.uid,
-            teacherName: userProfile.displayName.slice(0, 100),
-            updatedAt: serverTimestamp(),
+          payloads.push({
+            id: gradeId,
+            data: {
+              academicYear,
+              semester,
+              classId: selectedClassId,
+              subjectId: selectedSubjectId,
+              studentId: student.id,
+              tpScores: tpScores.slice(0, 25),
+              formativeAvg,
+              summativeScore: summative,
+              finalScore,
+              highestTpDesc: (row.highestTpDesc || '').slice(0, 350),
+              lowestTpDesc: (row.lowestTpDesc || '').slice(0, 350),
+              competencyDescription: desc.slice(0, 800),
+              teacherUid: userProfile.uid,
+              teacherName: (userProfile.displayName || 'Guru').slice(0, 100),
+              updatedAt: serverTimestamp(),
+            },
           });
+          savedIds.push(student.id);
         }
       });
 
+      // Firestore limits cross-document rules lookups (exists/get) to 20 per batch.
+      // Each grade write triggers up to 3 cross-doc lookups; batching max 5 students keeps every commit safely under the limit.
+      const GRADE_BATCH_SIZE = 5;
+      for (let i = 0; i < payloads.length; i += GRADE_BATCH_SIZE) {
+        const chunk = payloads.slice(i, i + GRADE_BATCH_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((item) => {
+          batch.set(doc(db, 'grades', item.id), item.data);
+        });
+        await batch.commit();
+      }
+
       const { percentage, status } = computeProgressStatus(gradedCount, students.length);
       const progressId = `${yearSlug}_${semester}_${selectedClassId}_${selectedSubjectId}`;
-      batch.set(doc(db, 'gradeProgress', progressId), {
+      await setDoc(doc(db, 'gradeProgress', progressId), {
         academicYear,
         semester,
         classId: selectedClassId,
-        className: currentClass.name,
+        className: currentClass.name.slice(0, 30),
         subjectId: selectedSubjectId,
-        subjectName: currentSubject.name,
+        subjectName: currentSubject.name.slice(0, 80),
         totalStudents: students.length,
         gradedStudents: gradedCount,
         percentage,
         status,
-        lastTeacherName: userProfile.displayName.slice(0, 100),
+        lastTeacherName: (userProfile.displayName || 'Guru').slice(0, 100),
         updatedBy: userProfile.uid,
         updatedAt: serverTimestamp(),
       });
 
-      await batch.commit();
+      const savedSet = new Set(savedIds);
       const cleaned: Record<string, DraftGradeRow> = {};
       Object.keys(sourceDrafts).forEach((k) => {
-        cleaned[k] = { ...sourceDrafts[k], dirty: false };
+        cleaned[k] = savedSet.has(k) ? { ...sourceDrafts[k], dirty: false } : sourceDrafts[k];
       });
       setDrafts(cleaned);
-      setFeedback(`Nilai ${currentSubject.name} Kelas ${currentClass.name} (${gradedCount}/${students.length} siswa) tersimpan & progres monitoring diperbarui.`);
+      setFeedback(
+        `Nilai ${currentSubject.name} Kelas ${currentClass.name} (${gradedCount}/${students.length} siswa) tersimpan ke Cloud & progres monitoring diperbarui.`
+      );
+      return true;
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'grades');
+      setErrorMsg(
+        reportFirestoreActionError(err, OperationType.WRITE, 'grades', 'Menyimpan nilai ke Cloud')
+      );
+      return false;
     } finally {
       setSaving(false);
     }
@@ -520,14 +618,23 @@ export function GradeInputWorkspace() {
     const file = e.target.files?.[0];
     if (!file) return;
     e.target.value = '';
+    if (file.size === 0) {
+      setTpImportPreview([]);
+      setTpImportErrors(['Berkas yang dipilih kosong (0 byte). Pilih file Excel (.xlsx/.xls/.csv) yang valid.']);
+      return;
+    }
     try {
       const buffer = await file.arrayBuffer();
-      const { valid, errors } = await parseTpExcelFile(buffer);
+      const { valid, errors } = await parseTpExcelFile(buffer, file.name);
       setTpImportPreview(valid);
       setTpImportErrors(errors);
-    } catch {
+    } catch (err) {
+      console.error('Error parsing TP Excel file:', err);
       setTpImportPreview([]);
-      setTpImportErrors(['Gagal membaca file Excel (.xlsx). Pastikan berkas tidak rusak atau berformat .xlsx.']);
+      const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
+      setTpImportErrors([
+        `Gagal membaca file Excel "${file.name}". Pastikan berkas berformat .xlsx/.xls/.ods/.csv, tidak rusak, dan tidak diproteksi password${detail}.`,
+      ]);
     }
   };
 
@@ -535,42 +642,63 @@ export function GradeInputWorkspace() {
     if (!userProfile || !selectedClassId || !selectedSubjectId || tpImportPreview.length === 0 || isLocked) return;
     setImportingTp(true);
     setFeedback(null);
+    setErrorMsg(null);
     try {
-      const batch = writeBatch(db);
-      if (tpReplaceExisting) {
-        tps.forEach((oldTp) => {
-          batch.delete(doc(db, 'learningObjectives', oldTp.id));
-        });
+      const TP_BATCH_SIZE = 10;
+      if (tpReplaceExisting && tps.length > 0) {
+        for (let i = 0; i < tps.length; i += TP_BATCH_SIZE) {
+          const delBatch = writeBatch(db);
+          tps.slice(i, i + TP_BATCH_SIZE).forEach((oldTp) => {
+            delBatch.delete(doc(db, 'learningObjectives', oldTp.id));
+          });
+          await delBatch.commit();
+        }
       }
+
       const startOrder = tpReplaceExisting ? 1 : tps.length + 1;
       const baseStamp = Date.now();
-      let insertedCount = 0;
+      const toInsert = tpImportPreview
+        .map((item, idx) => ({ item, orderVal: startOrder + idx, idx }))
+        .filter((entry) => entry.orderVal <= 50);
 
-      tpImportPreview.forEach((item, idx) => {
-        const orderVal = startOrder + idx;
-        if (orderVal > 50) return;
-        const tpId = `tp_${baseStamp}_${idx}`;
-        batch.set(doc(db, 'learningObjectives', tpId), {
-          classId: selectedClassId,
-          subjectId: selectedSubjectId,
-          semester,
-          academicYear,
-          code: item.code.slice(0, 20),
-          scope: item.scope.slice(0, 120),
-          description: item.description.slice(0, 300),
-          order: orderVal,
-          createdBy: userProfile.uid,
-          updatedAt: serverTimestamp(),
+      for (let i = 0; i < toInsert.length; i += TP_BATCH_SIZE) {
+        const insBatch = writeBatch(db);
+        toInsert.slice(i, i + TP_BATCH_SIZE).forEach(({ item, orderVal, idx }) => {
+          const tpId = `tp_${baseStamp}_${idx}`;
+          insBatch.set(doc(db, 'learningObjectives', tpId), {
+            classId: selectedClassId,
+            subjectId: selectedSubjectId,
+            semester,
+            academicYear,
+            code: item.code.slice(0, 20),
+            scope: item.scope.slice(0, 120),
+            description: item.description.slice(0, 300),
+            order: orderVal,
+            createdBy: userProfile.uid,
+            updatedAt: serverTimestamp(),
+          });
         });
-        insertedCount += 1;
-      });
+        await insBatch.commit();
+      }
 
-      await batch.commit();
+      const insertedCount = toInsert.length;
+      const skippedCount = tpImportPreview.length - insertedCount;
       setTpImportPreview([]);
       setTpImportErrors([]);
-      setFeedback(`Berhasil mengimpor ${insertedCount} Tujuan Pembelajaran dari Excel ke Cloud.`);
+      setFeedback(
+        skippedCount > 0
+          ? `Berhasil mengimpor ${insertedCount} Tujuan Pembelajaran (${skippedCount} baris dilewati karena batas maksimal 50 TP per mata pelajaran; centang "Ganti semua TP lama" jika ingin menimpa).`
+          : `Berhasil mengimpor ${insertedCount} Tujuan Pembelajaran dari Excel ke Cloud.`
+      );
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'learningObjectives');
+      setErrorMsg(
+        reportFirestoreActionError(
+          err,
+          OperationType.WRITE,
+          'learningObjectives',
+          'Mengimpor Tujuan Pembelajaran ke Cloud'
+        )
+      );
     } finally {
       setImportingTp(false);
     }
@@ -593,22 +721,48 @@ export function GradeInputWorkspace() {
     const file = e.target.files?.[0];
     if (!file) return;
     e.target.value = '';
-    try {
-      const buffer = await file.arrayBuffer();
-      const { matched, unmatchedNames, errors } = await parseGradeExcelFile(buffer, students, tps);
-      setGradeImportPreview(matched);
-      setGradeImportUnmatched(unmatchedNames);
-      setGradeImportErrors(errors);
-    } catch {
+    setErrorMsg(null);
+    setFeedback(null);
+    if (file.size === 0) {
       setGradeImportPreview([]);
       setGradeImportUnmatched([]);
-      setGradeImportErrors(['Gagal membaca file Excel (.xlsx). Pastikan menggunakan template .xlsx yang valid.']);
+      setGradeImportWarnings([]);
+      setGradeImportErrors(['Berkas yang dipilih kosong (0 byte). Pilih file Excel (.xlsx/.xls/.csv) yang valid.']);
+      return;
+    }
+    try {
+      const buffer = await file.arrayBuffer();
+      const { matched, unmatchedNames, warnings, errors } = await parseGradeExcelFile(
+        buffer,
+        students,
+        tps,
+        file.name
+      );
+      setGradeImportPreview(matched);
+      setGradeImportUnmatched(unmatchedNames);
+      setGradeImportWarnings(warnings);
+      setGradeImportErrors(errors);
+    } catch (err) {
+      console.error('Error parsing Grade Excel file:', err);
+      setGradeImportPreview([]);
+      setGradeImportUnmatched([]);
+      setGradeImportWarnings([]);
+      setGradeImportErrors([
+        `Gagal membaca file Excel "${file.name}". Pastikan berkas berformat .xlsx/.xls/.ods/.csv yang valid dan tidak diproteksi password.`,
+      ]);
     }
   };
 
-  const buildMergedDraftsFromImport = (): Record<string, DraftGradeRow> => {
+  const buildMergedDraftsFromImport = (): {
+    merged: Record<string, DraftGradeRow>;
+    importedWithValuesCount: number;
+  } => {
     const nextDrafts: Record<string, DraftGradeRow> = { ...drafts };
+    let importedWithValuesCount = 0;
+
     gradeImportPreview.forEach((item) => {
+      if (!item.hasImportedValues) return;
+      importedWithValuesCount += 1;
       nextDrafts[item.student.id] = {
         tpMap: item.tpMap,
         summativeScore: item.summativeScore,
@@ -618,24 +772,46 @@ export function GradeInputWorkspace() {
         dirty: true,
       };
     });
-    return nextDrafts;
+
+    return { merged: nextDrafts, importedWithValuesCount };
   };
 
   const handleApplyGradeImport = async (saveDirectly: boolean) => {
     if (gradeImportPreview.length === 0) return;
-    const merged = buildMergedDraftsFromImport();
+    const { merged, importedWithValuesCount } = buildMergedDraftsFromImport();
+
+    if (importedWithValuesCount === 0) {
+      setErrorMsg(
+        'File Excel cocok dengan daftar siswa, tetapi belum ada angka nilai pada kolom TP maupun Sumatif yang terisi.'
+      );
+      return;
+    }
+
     setDrafts(merged);
-    const importedCount = gradeImportPreview.length;
-    setGradeImportPreview([]);
-    setGradeImportUnmatched([]);
-    setGradeImportErrors([]);
 
     if (saveDirectly) {
-      await saveDraftsToCloud(merged, true);
+      const ok = await saveDraftsToCloud(merged, false);
+      if (ok) {
+        setGradeImportPreview([]);
+        setGradeImportUnmatched([]);
+        setGradeImportWarnings([]);
+        setGradeImportErrors([]);
+      }
     } else {
-      setFeedback(`${importedCount} nilai siswa berhasil dimuat ke tabel dari Excel. Periksa kembali lalu klik "Simpan Semua Nilai".`);
+      setGradeImportPreview([]);
+      setGradeImportUnmatched([]);
+      setGradeImportWarnings([]);
+      setGradeImportErrors([]);
+      setFeedback(
+        `${importedWithValuesCount} nilai siswa berhasil dimuat ke tabel dari Excel. Periksa kembali lalu klik "Simpan Semua Nilai".`
+      );
     }
   };
+
+  const unsavedCount = useMemo(
+    () => Object.values(drafts).filter((d) => d.dirty).length,
+    [drafts]
+  );
 
   return (
     <div className="space-y-5">
@@ -710,10 +886,22 @@ export function GradeInputWorkspace() {
         </div>
       </div>
 
+      {errorMsg && (
+        <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900 flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
+          </div>
+          <button type="button" onClick={() => setErrorMsg(null)} className="font-semibold underline shrink-0">
+            Tutup
+          </button>
+        </div>
+      )}
+
       {feedback && (
-        <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center justify-between">
+        <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center justify-between gap-3">
           <span>{feedback}</span>
-          <button type="button" onClick={() => setFeedback(null)} className="font-semibold underline">
+          <button type="button" onClick={() => setFeedback(null)} className="font-semibold underline shrink-0">
             Tutup
           </button>
         </div>
@@ -754,7 +942,7 @@ export function GradeInputWorkspace() {
                   <input
                     ref={tpFileInputRef}
                     type="file"
-                    accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    accept=".xlsx,.xls,.xlsm,.xlsb,.ods,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
                     onChange={handleTpFileChange}
                     className="hidden"
                   />
@@ -957,7 +1145,7 @@ export function GradeInputWorkspace() {
                 <input
                   ref={gradeFileInputRef}
                   type="file"
-                  accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                  accept=".xlsx,.xls,.xlsm,.xlsb,.ods,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
                   onChange={handleGradeFileChange}
                   className="hidden"
                 />
@@ -968,13 +1156,20 @@ export function GradeInputWorkspace() {
                   className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
                 >
                   <Save className="w-4 h-4" />
-                  {saving ? 'Menyimpan ke Cloud...' : 'Simpan Semua Nilai'}
+                  {saving
+                    ? 'Menyimpan ke Cloud...'
+                    : unsavedCount > 0
+                    ? `Simpan Semua Nilai (${unsavedCount})`
+                    : 'Simpan Semua Nilai'}
                 </button>
               </div>
             )}
           </div>
 
-          {(gradeImportErrors.length > 0 || gradeImportPreview.length > 0 || gradeImportUnmatched.length > 0) && (
+          {(gradeImportErrors.length > 0 ||
+            gradeImportWarnings.length > 0 ||
+            gradeImportPreview.length > 0 ||
+            gradeImportUnmatched.length > 0) && (
             <div className="p-4 bg-slate-50 border-b border-slate-200 space-y-3">
               {gradeImportErrors.length > 0 && (
                 <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800 space-y-1">
@@ -984,9 +1179,20 @@ export function GradeInputWorkspace() {
                 </div>
               )}
 
+              {gradeImportWarnings.length > 0 && (
+                <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    {gradeImportWarnings.map((warn, i) => (
+                      <p key={i}>{warn}</p>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {gradeImportUnmatched.length > 0 && (
                 <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                  <strong>{gradeImportUnmatched.length} baris dilewati</strong> karena NIS/Nama tidak ditemukan di kelas {selectedClassObj?.name}:{' '}
+                  <strong>{gradeImportUnmatched.length} baris dilewati</strong> karena NIS/NISN/Nama tidak ditemukan di kelas {selectedClassObj?.name}:{' '}
                   {gradeImportUnmatched.slice(0, 5).join(', ')}
                   {gradeImportUnmatched.length > 5 ? ` (+${gradeImportUnmatched.length - 5} lainnya)` : ''}
                 </div>
@@ -995,7 +1201,10 @@ export function GradeInputWorkspace() {
               {gradeImportPreview.length > 0 && (
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-lg bg-emerald-50 border border-emerald-200">
                   <div className="text-xs text-emerald-950">
-                    <strong>{gradeImportPreview.length} dari {students.length} siswa cocok</strong> dari file Excel. Nilai TP, Sumatif, Nilai Akhir, dan deskripsi capaian siap diterapkan.
+                    <strong>
+                      {gradeImportPreview.filter((r) => r.hasImportedValues).length} siswa memiliki nilai
+                    </strong>{' '}
+                    ({gradeImportPreview.length} dari {students.length} siswa cocok) dari file Excel. Nilai TP, Sumatif, Nilai Akhir, dan deskripsi capaian siap diterapkan.
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
@@ -1003,6 +1212,7 @@ export function GradeInputWorkspace() {
                       onClick={() => {
                         setGradeImportPreview([]);
                         setGradeImportUnmatched([]);
+                        setGradeImportWarnings([]);
                         setGradeImportErrors([]);
                       }}
                       className="px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-white rounded-lg"
@@ -1023,7 +1233,7 @@ export function GradeInputWorkspace() {
                       className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg disabled:opacity-50"
                     >
                       <Check className="w-3.5 h-3.5" />
-                      Terapkan & Simpan ke Cloud
+                      {saving ? 'Menyimpan...' : 'Terapkan & Simpan ke Cloud'}
                     </button>
                   </div>
                 </div>

@@ -1,9 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Lock, Plus, Save, Trash2 } from 'lucide-react';
+import { AlertCircle, Lock, Plus, Save, Trash2 } from 'lucide-react';
 import {
   collection,
   doc,
-  getDoc,
   limit,
   onSnapshot,
   query,
@@ -12,7 +11,14 @@ import {
   where,
 } from 'firebase/firestore';
 import { useAuth } from '../../contexts/AuthContext';
-import { db, handleFirestoreError, OperationType, slugifyAcademicYear } from '../../lib/firebase';
+import {
+  db,
+  getDocsWithCacheFallback,
+  getDocWithCacheFallback,
+  OperationType,
+  reportFirestoreActionError,
+  slugifyAcademicYear,
+} from '../../lib/firebase';
 import {
   ExtracurricularItem,
   PromotionStatus,
@@ -42,49 +48,51 @@ export function WaliKelasExtrasWorkspace() {
 
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const academicYear = schoolSettings?.academicYear || '2026/2027';
   const semester = schoolSettings?.semester || '1';
   const isLocked = Boolean(schoolSettings?.isGradesLocked) && userProfile?.role !== 'admin';
 
   useEffect(() => {
-    if (!authReady || !userProfile) return;
+    if (!authReady || !userProfile?.uid) return;
+    let isMounted = true;
 
     const loadClasses = async () => {
-      if (userProfile.role === 'admin') {
-        return onSnapshot(
-          query(collection(db, 'classes'), limit(100)),
-          (snap) => {
-            const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }));
-            list.sort((a, b) => a.gradeLevel - b.gradeLevel || a.name.localeCompare(b.name));
-            setClasses(list);
-            if (list.length > 0 && !selectedClassId) setSelectedClassId(list[0].id);
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'classes')
-        );
-      }
-
-      if (userProfile.role === 'wali_kelas' && userProfile.assignedClassId) {
-        const snap = await getDoc(doc(db, 'classes', userProfile.assignedClassId));
-        if (snap.exists()) {
-          const cls = { id: snap.id, ...(snap.data() as Omit<SchoolClass, 'id'>) };
-          setClasses([cls]);
-          setSelectedClassId(cls.id);
+      try {
+        if (userProfile.role === 'admin') {
+          const snap = await getDocsWithCacheFallback(query(collection(db, 'classes'), limit(100)), {
+            allowEmptyCache: true,
+          });
+          if (!isMounted) return;
+          const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }));
+          list.sort((a, b) => a.gradeLevel - b.gradeLevel || a.name.localeCompare(b.name));
+          setClasses(list);
+          if (list.length > 0 && !selectedClassId) setSelectedClassId(list[0].id);
+        } else if (userProfile.role === 'wali_kelas' && userProfile.assignedClassId) {
+          const snap = await getDocWithCacheFallback(doc(db, 'classes', userProfile.assignedClassId));
+          if (!isMounted) return;
+          if (snap.exists()) {
+            const cls = { id: snap.id, ...(snap.data() as Omit<SchoolClass, 'id'>) };
+            setClasses([cls]);
+            setSelectedClassId(cls.id);
+          }
+        }
+      } catch (err) {
+        if (isMounted) {
+          setErrorMsg(reportFirestoreActionError(err, OperationType.LIST, 'classes', 'Memuat daftar kelas'));
         }
       }
-      return undefined;
     };
 
-    const unsubPromise = loadClasses();
+    void loadClasses();
     return () => {
-      unsubPromise.then((fn) => {
-        if (typeof fn === 'function') fn();
-      });
+      isMounted = false;
     };
-  }, [authReady, userProfile]);
+  }, [authReady, userProfile?.uid, userProfile?.role, userProfile?.assignedClassId]);
 
   useEffect(() => {
-    if (!authReady || !userProfile || !selectedClassId) return;
+    if (!authReady || !userProfile?.uid || !selectedClassId) return;
 
     const unsubStudents = onSnapshot(
       query(collection(db, 'students'), where('classId', '==', selectedClassId), limit(100)),
@@ -94,11 +102,13 @@ export function WaliKelasExtrasWorkspace() {
           .filter((s) => s.isActive);
         list.sort((a, b) => a.name.localeCompare(b.name));
         setStudents(list);
-        if (list.length > 0 && !list.some((s) => s.id === selectedStudentId)) {
-          setSelectedStudentId(list[0].id);
-        }
+        setSelectedStudentId((prev) =>
+          list.length > 0 ? (list.some((s) => s.id === prev) ? prev : list[0].id) : ''
+        );
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'students')
+      (err) => {
+        setErrorMsg(reportFirestoreActionError(err, OperationType.LIST, 'students', 'Memuat daftar siswa'));
+      }
     );
 
     const unsubReports = onSnapshot(
@@ -112,14 +122,16 @@ export function WaliKelasExtrasWorkspace() {
       (snap) => {
         setReports(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentReport, 'id'>) })));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'studentReports')
+      (err) => {
+        setErrorMsg(reportFirestoreActionError(err, OperationType.LIST, 'studentReports', 'Memuat data pelengkap'));
+      }
     );
 
     return () => {
       unsubStudents();
       unsubReports();
     };
-  }, [authReady, userProfile, selectedClassId, academicYear, semester]);
+  }, [authReady, userProfile?.uid, selectedClassId, academicYear, semester]);
 
   useEffect(() => {
     if (!selectedStudentId) return;
@@ -167,6 +179,7 @@ export function WaliKelasExtrasWorkspace() {
 
     setSaving(true);
     setFeedback(null);
+    setErrorMsg(null);
     const yearSlug = slugifyAcademicYear(academicYear);
     const reportId = `${yearSlug}_${semester}_${selectedClassId}_${selectedStudentId}`;
 
@@ -188,7 +201,14 @@ export function WaliKelasExtrasWorkspace() {
       });
       setFeedback('Data Ekstrakurikuler, Ketidakhadiran, dan Catatan Wali Kelas berhasil disimpan.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `studentReports/${reportId}`);
+      setErrorMsg(
+        reportFirestoreActionError(
+          err,
+          OperationType.WRITE,
+          `studentReports/${reportId}`,
+          'Menyimpan data wali kelas'
+        )
+      );
     } finally {
       setSaving(false);
     }
@@ -237,10 +257,22 @@ export function WaliKelasExtrasWorkspace() {
         </div>
       </div>
 
+      {errorMsg && (
+        <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900 flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
+          </div>
+          <button type="button" onClick={() => setErrorMsg(null)} className="font-semibold underline shrink-0">
+            Tutup
+          </button>
+        </div>
+      )}
+
       {feedback && (
-        <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center justify-between">
+        <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center justify-between gap-3">
           <span>{feedback}</span>
-          <button type="button" onClick={() => setFeedback(null)} className="font-semibold underline">
+          <button type="button" onClick={() => setFeedback(null)} className="font-semibold underline shrink-0">
             Tutup
           </button>
         </div>

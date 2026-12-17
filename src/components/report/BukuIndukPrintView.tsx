@@ -3,14 +3,18 @@ import { Printer } from 'lucide-react';
 import {
   collection,
   doc,
-  getDoc,
   limit,
-  onSnapshot,
   query,
   where,
 } from 'firebase/firestore';
 import { useAuth } from '../../contexts/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import {
+  db,
+  getDocsWithCacheFallback,
+  getDocWithCacheFallback,
+  OperationType,
+  reportFirestoreActionError,
+} from '../../lib/firebase';
 import { isSubjectApplicableForGrade } from '../../lib/kompetensi';
 import {
   KokurikulerAssessment,
@@ -47,78 +51,93 @@ export function BukuIndukPrintView() {
   const [viewMode, setViewMode] = useState<'individual' | 'register'>('individual');
   const [paperSize, setPaperSize] = useState<'A4' | 'F4'>('A4');
 
-  useEffect(() => {
-    if (!authReady || !userProfile) return;
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-    const loadClasses = async () => {
-      if (userProfile.role === 'admin') {
-        return onSnapshot(
-          query(collection(db, 'classes'), limit(100)),
-          (snap) => {
-            const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }));
-            list.sort((a, b) => a.gradeLevel - b.gradeLevel || a.name.localeCompare(b.name));
-            setClasses(list);
-            if (list.length > 0 && !selectedClassId) setSelectedClassId(list[0].id);
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'classes')
+  useEffect(() => {
+    if (!authReady || !userProfile?.uid) return;
+    let isMounted = true;
+
+    const loadRefs = async () => {
+      try {
+        if (userProfile.role === 'admin') {
+          const snap = await getDocsWithCacheFallback(query(collection(db, 'classes'), limit(100)), {
+            allowEmptyCache: true,
+          });
+          if (!isMounted) return;
+          const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }));
+          list.sort((a, b) => a.gradeLevel - b.gradeLevel || a.name.localeCompare(b.name));
+          setClasses(list);
+          if (list.length > 0 && !selectedClassId) setSelectedClassId(list[0].id);
+        } else if (userProfile.role === 'wali_kelas' && userProfile.assignedClassId) {
+          const snap = await getDocWithCacheFallback(doc(db, 'classes', userProfile.assignedClassId));
+          if (!isMounted) return;
+          if (snap.exists()) {
+            const cls = { id: snap.id, ...(snap.data() as Omit<SchoolClass, 'id'>) };
+            setClasses([cls]);
+            setSelectedClassId(cls.id);
+          }
+        }
+
+        const subjectSnap = await getDocsWithCacheFallback(
+          query(collection(db, 'subjects'), where('order', '>=', 0), limit(100)),
+          { allowEmptyCache: true }
         );
-      }
-      if (userProfile.role === 'wali_kelas' && userProfile.assignedClassId) {
-        const snap = await getDoc(doc(db, 'classes', userProfile.assignedClassId));
-        if (snap.exists()) {
-          const cls = { id: snap.id, ...(snap.data() as Omit<SchoolClass, 'id'>) };
-          setClasses([cls]);
-          setSelectedClassId(cls.id);
+        if (!isMounted) return;
+        const subjectList = subjectSnap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<Subject, 'id'>),
+        }));
+        subjectList.sort((a, b) => a.order - b.order);
+        setSubjects(subjectList);
+      } catch (err) {
+        if (isMounted) {
+          setErrorMsg(reportFirestoreActionError(err, OperationType.LIST, 'classes', 'Memuat kelas & mapel'));
         }
       }
-      return undefined;
     };
 
-    const unsubPromise = loadClasses();
-
-    const unsubSubjects = onSnapshot(
-      query(collection(db, 'subjects'), where('order', '>=', 0), limit(100)),
-      (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Subject, 'id'>) }));
-        list.sort((a, b) => a.order - b.order);
-        setSubjects(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'subjects')
-    );
-
+    void loadRefs();
     return () => {
-      unsubSubjects();
-      unsubPromise.then((fn) => {
-        if (typeof fn === 'function') fn();
-      });
+      isMounted = false;
     };
-  }, [authReady, userProfile]);
+  }, [authReady, userProfile?.uid, userProfile?.role, userProfile?.assignedClassId]);
 
   useEffect(() => {
-    if (!authReady || !userProfile || !selectedClassId) return;
+    if (!authReady || !userProfile?.uid || !selectedClassId) return;
+    let isMounted = true;
 
-    const unsubStudents = onSnapshot(
-      query(collection(db, 'students'), where('classId', '==', selectedClassId), limit(150)),
-      (snap) => {
+    const loadStudents = async () => {
+      try {
+        const snap = await getDocsWithCacheFallback(
+          query(collection(db, 'students'), where('classId', '==', selectedClassId), limit(150)),
+          { allowEmptyCache: true }
+        );
+        if (!isMounted) return;
         const list = snap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<Student, 'id'>) }))
           .filter((s) => s.isActive);
         list.sort((a, b) => a.nis.localeCompare(b.nis) || a.name.localeCompare(b.name));
         setStudents(list);
-        if (list.length > 0 && !list.some((s) => s.id === selectedStudentId)) {
-          setSelectedStudentId(list[0].id);
+        setSelectedStudentId((prev) =>
+          list.length > 0 ? (list.some((s) => s.id === prev) ? prev : list[0].id) : ''
+        );
+      } catch (err) {
+        if (isMounted) {
+          setErrorMsg(reportFirestoreActionError(err, OperationType.LIST, 'students', 'Memuat daftar siswa'));
         }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'students')
-    );
-
-    return () => {
-      unsubStudents();
+      }
     };
-  }, [authReady, userProfile, selectedClassId]);
+
+    void loadStudents();
+    return () => {
+      isMounted = false;
+    };
+  }, [authReady, userProfile?.uid, selectedClassId]);
 
   useEffect(() => {
-    if (!authReady || !userProfile || !selectedClassId) return;
+    if (!authReady || !userProfile?.uid || !selectedClassId) return;
+    let isMounted = true;
+    setErrorMsg(null);
 
     // Admin can fetch full historical records across classes for an individual student,
     // while Wali Kelas scopes queries strictly to assigned classId to match security rules.
@@ -136,38 +155,31 @@ export function BukuIndukPrintView() {
       ? query(collection(db, 'kokurikulerAssessments'), where('studentId', '==', selectedStudentId), limit(60))
       : query(collection(db, 'kokurikulerAssessments'), where('classId', '==', selectedClassId), limit(150));
 
-    const unsubGrades = onSnapshot(
-      gradesQuery,
-      (snap) => {
-        setGrades(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentGrade, 'id'>) })));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'grades')
-    );
-
-    const unsubReports = onSnapshot(
-      reportsQuery,
-      (snap) => {
-        setReports(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentReport, 'id'>) })));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'studentReports')
-    );
-
-    const unsubKok = onSnapshot(
-      kokQuery,
-      (snap) => {
+    const loadRecords = async () => {
+      try {
+        const [gradeSnap, reportSnap, kokSnap] = await Promise.all([
+          getDocsWithCacheFallback(gradesQuery, { allowEmptyCache: true }),
+          getDocsWithCacheFallback(reportsQuery, { allowEmptyCache: true }),
+          getDocsWithCacheFallback(kokQuery, { allowEmptyCache: true }),
+        ]);
+        if (!isMounted) return;
+        setGrades(gradeSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentGrade, 'id'>) })));
+        setReports(reportSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentReport, 'id'>) })));
         setKokAssessments(
-          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<KokurikulerAssessment, 'id'>) }))
+          kokSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<KokurikulerAssessment, 'id'>) }))
         );
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'kokurikulerAssessments')
-    );
-
-    return () => {
-      unsubGrades();
-      unsubReports();
-      unsubKok();
+      } catch (err) {
+        if (isMounted) {
+          setErrorMsg(reportFirestoreActionError(err, OperationType.LIST, 'grades', 'Memuat data buku induk'));
+        }
+      }
     };
-  }, [authReady, userProfile, selectedClassId, selectedStudentId, viewMode]);
+
+    void loadRecords();
+    return () => {
+      isMounted = false;
+    };
+  }, [authReady, userProfile?.uid, userProfile?.role, selectedClassId, selectedStudentId, viewMode]);
 
   const currentClass = classes.find((c) => c.id === selectedClassId);
   const currentStudent = students.find((s) => s.id === selectedStudentId);
@@ -207,11 +219,11 @@ export function BukuIndukPrintView() {
   const pageCss =
     viewMode === 'register'
       ? paperSize === 'A4'
-        ? '@page { size: 297mm 210mm; margin: 10mm 12mm; }'
-        : '@page { size: 330mm 215mm; margin: 10mm 12mm; }'
+        ? '@page { size: 297mm 210mm; margin: 8mm 10mm; }'
+        : '@page { size: 330mm 215mm; margin: 8mm 10mm; }'
       : paperSize === 'A4'
-      ? '@page { size: 210mm 297mm; margin: 12mm 14mm; }'
-      : '@page { size: 215mm 330mm; margin: 12mm 14mm; }';
+      ? '@page { size: 210mm 297mm; margin: 8mm 10mm; }'
+      : '@page { size: 215mm 330mm; margin: 8mm 10mm; }';
 
   const fullStudentAddr = currentStudent
     ? [
@@ -230,6 +242,15 @@ export function BukuIndukPrintView() {
       <style>{pageCss}</style>
 
       {/* Controls */}
+      {errorMsg && (
+        <div className="no-print p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900 flex items-center justify-between gap-3">
+          <span>{errorMsg}</span>
+          <button type="button" onClick={() => setErrorMsg(null)} className="font-semibold underline shrink-0">
+            Tutup
+          </button>
+        </div>
+      )}
+
       <div className="no-print bg-white border border-slate-200 rounded-xl p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-3">
           <select
@@ -353,7 +374,7 @@ export function BukuIndukPrintView() {
             <p className="text-[9.5pt] font-bold uppercase bg-slate-100 border border-black px-2.5 py-1">
               A. Keterangan Pribadi, Orang Tua / Wali & Perkembangan Masuk Sekolah
             </p>
-            <table className="w-full border-collapse border border-black text-[9pt] mb-4">
+            <table className="rapor-identity-table w-full border-collapse border border-black text-[9pt] mb-4 print:mb-2">
               <tbody>
                 {[
                   ['1. Nama Lengkap Peserta Didik', currentStudent.name.toUpperCase()],
@@ -407,7 +428,7 @@ export function BukuIndukPrintView() {
             <p className="text-[9.5pt] font-bold uppercase bg-slate-100 border border-black px-2.5 py-1">
               B. Rekapitulasi Capaian Hasil Belajar Intrakurikuler, Kokurikuler & Kehadiran
             </p>
-            <table className="w-full border-collapse border border-black text-[8.5pt] mb-5">
+            <table className="rapor-grades-table w-full border-collapse border border-black text-[8.5pt] mb-5 print:mb-3">
               <thead>
                 <tr className="bg-slate-50">
                   <th className="border border-black py-1.5 px-2 text-center w-8">No</th>
@@ -529,7 +550,7 @@ export function BukuIndukPrintView() {
               </tbody>
             </table>
 
-            <div className="flex justify-end pt-2 print-avoid-break text-[9pt]">
+            <div className="flex justify-end pt-2 print-signature-block print-avoid-break text-[9pt]">
               <div className="text-center w-64">
                 <p>
                   {schoolSettings?.reportCity || 'Pamoyanan'}, {schoolSettings?.reportDate || ''}
@@ -612,7 +633,7 @@ export function BukuIndukPrintView() {
             </table>
           )}
 
-          <div className="mt-6 flex justify-end text-[9.5px] print-avoid-break">
+          <div className="mt-6 print:mt-3 flex justify-end text-[9.5px] print-signature-block print-avoid-break">
             <div className="text-center w-64">
               <p>
                 {schoolSettings?.reportCity || 'Pamoyanan'}, {schoolSettings?.reportDate || ''}

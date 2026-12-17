@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   CheckCircle2,
   Clock,
   DatabaseZap,
   Lock,
   MinusCircle,
+  RefreshCw,
   Search,
   Unlock,
 } from 'lucide-react';
@@ -12,7 +14,6 @@ import {
   collection,
   doc,
   limit,
-  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -21,7 +22,13 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { DEFAULT_SCHOOL_SETTINGS, useAuth } from '../../contexts/AuthContext';
-import { db, handleFirestoreError, OperationType, slugifyAcademicYear } from '../../lib/firebase';
+import {
+  db,
+  getDocsWithCacheFallback,
+  OperationType,
+  reportFirestoreActionError,
+  slugifyAcademicYear,
+} from '../../lib/firebase';
 import {
   CURRICULUM_VERSION,
   DEFAULT_SUBJECTS,
@@ -36,7 +43,7 @@ import {
 } from '../../types/erapor';
 
 export function AdminOverview() {
-  const { userProfile, schoolSettings, authReady } = useAuth();
+  const { userProfile, schoolSettings, authReady, refreshSchoolSettings } = useAuth();
   const [classes, setClasses] = useState<SchoolClass[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
@@ -45,6 +52,7 @@ export function AdminOverview() {
   const [seeding, setSeeding] = useState(false);
   const [togglingLock, setTogglingLock] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [classFilter, setClassFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | ProgressStatus>('ALL');
@@ -54,58 +62,59 @@ export function AdminOverview() {
   const semester = schoolSettings?.semester || '1';
   const isLocked = Boolean(schoolSettings?.isGradesLocked);
 
+  const loadMonitoringData = useCallback(async () => {
+    if (!authReady || !userProfile?.uid) return;
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const [classSnap, subjectSnap, studentSnap, progressSnap] = await Promise.all([
+        getDocsWithCacheFallback(query(collection(db, 'classes'), limit(100)), { allowEmptyCache: true }),
+        getDocsWithCacheFallback(
+          query(collection(db, 'subjects'), where('order', '>=', 0), limit(100)),
+          { allowEmptyCache: true }
+        ),
+        getDocsWithCacheFallback(query(collection(db, 'students'), limit(500)), { allowEmptyCache: true }),
+        getDocsWithCacheFallback(
+          query(
+            collection(db, 'gradeProgress'),
+            where('academicYear', '==', academicYear),
+            where('semester', '==', semester),
+            limit(300)
+          ),
+          { allowEmptyCache: true }
+        ),
+      ]);
+
+      const classList = classSnap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<SchoolClass, 'id'>),
+      }));
+      classList.sort((a, b) => a.gradeLevel - b.gradeLevel || a.name.localeCompare(b.name));
+      setClasses(classList);
+
+      const subjectList = subjectSnap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<Subject, 'id'>),
+      }));
+      subjectList.sort((a, b) => a.order - b.order);
+      setSubjects(subjectList);
+
+      setStudents(studentSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Student, 'id'>) })));
+      setProgressList(
+        progressSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<GradeProgress, 'id'>) }))
+      );
+    } catch (err) {
+      setErrorMsg(
+        reportFirestoreActionError(err, OperationType.LIST, 'gradeProgress', 'Memuat monitoring nilai')
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [authReady, userProfile?.uid, academicYear, semester]);
+
   useEffect(() => {
-    if (!authReady || !userProfile) return;
-
-    const unsubClasses = onSnapshot(
-      query(collection(db, 'classes'), limit(100)),
-      (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }));
-        list.sort((a, b) => a.gradeLevel - b.gradeLevel || a.name.localeCompare(b.name));
-        setClasses(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'classes')
-    );
-
-    const unsubSubjects = onSnapshot(
-      query(collection(db, 'subjects'), where('order', '>=', 0), limit(100)),
-      (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Subject, 'id'>) }));
-        list.sort((a, b) => a.order - b.order);
-        setSubjects(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'subjects')
-    );
-
-    const unsubStudents = onSnapshot(
-      query(collection(db, 'students'), limit(500)),
-      (snap) => {
-        setStudents(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Student, 'id'>) })));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'students')
-    );
-
-    const unsubProgress = onSnapshot(
-      query(
-        collection(db, 'gradeProgress'),
-        where('academicYear', '==', academicYear),
-        where('semester', '==', semester),
-        limit(300)
-      ),
-      (snap) => {
-        setProgressList(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<GradeProgress, 'id'>) })));
-        setLoading(false);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'gradeProgress')
-    );
-
-    return () => {
-      unsubClasses();
-      unsubSubjects();
-      unsubStudents();
-      unsubProgress();
-    };
-  }, [authReady, userProfile, academicYear, semester]);
+    void loadMonitoringData();
+  }, [loadMonitoringData]);
 
   const combinedRows = useMemo(() => {
     const progressMap = new Map<string, GradeProgress>();
@@ -246,6 +255,7 @@ export function AdminOverview() {
     if (!userProfile) return;
     setTogglingLock(true);
     setFeedback(null);
+    setErrorMsg(null);
     try {
       const settingsRef = doc(db, 'schoolSettings', 'main');
       if (!schoolSettings?.schoolName) {
@@ -272,13 +282,16 @@ export function AdminOverview() {
           updatedAt: serverTimestamp(),
         });
       }
+      await refreshSchoolSettings(true);
       setFeedback(
         !isLocked
           ? 'Input nilai berhasil dikunci. Guru tidak dapat mengubah nilai sampai dibuka kembali.'
           : 'Kunci nilai dibuka. Guru dapat kembali menginput dan memperbarui nilai.'
       );
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, 'schoolSettings/main');
+      setErrorMsg(
+        reportFirestoreActionError(err, OperationType.UPDATE, 'schoolSettings/main', 'Mengubah kunci nilai')
+      );
     } finally {
       setTogglingLock(false);
     }
@@ -288,6 +301,7 @@ export function AdminOverview() {
     if (!userProfile) return;
     setSeeding(true);
     setFeedback(null);
+    setErrorMsg(null);
     try {
       const batch = writeBatch(db);
       const settingsRef = doc(db, 'schoolSettings', 'main');
@@ -465,9 +479,11 @@ export function AdminOverview() {
       });
 
       await batch2.commit();
+      await refreshSchoolSettings(true);
+      await loadMonitoringData();
       setFeedback('Data contoh Kurikulum Merdeka (Kelas 1A–6A, 10 Mapel per Jenjang, Siswa, TP, dan Progres) berhasil dimuat.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'batchSeed');
+      setErrorMsg(reportFirestoreActionError(err, OperationType.WRITE, 'batchSeed', 'Memuat data contoh SD'));
     } finally {
       setSeeding(false);
     }
@@ -479,14 +495,23 @@ export function AdminOverview() {
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="font-display text-lg font-bold text-slate-900">
-            Monitoring Progres Pengisian Nilai Real-Time
+            Monitoring Progres Pengisian Nilai
           </h2>
           <p className="text-xs text-slate-500 mt-1">
-            Pembaruan otomatis setiap kali Wali Kelas atau Guru Mapel menyimpan nilai dari perangkat masing-masing.
+            Ringkasan ketuntasan pengisian nilai setiap kelas dan mata pelajaran dari Cloud.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => void loadMonitoringData()}
+            disabled={loading}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Muat Ulang
+          </button>
           {classes.length === 0 && (
             <button
               type="button"
@@ -517,6 +542,18 @@ export function AdminOverview() {
           </button>
         </div>
       </div>
+
+      {errorMsg && (
+        <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900 flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
+          </div>
+          <button type="button" onClick={() => setErrorMsg(null)} className="font-semibold underline shrink-0">
+            Tutup
+          </button>
+        </div>
+      )}
 
       {feedback && (
         <div className="p-3.5 rounded-lg bg-sky-50 border border-sky-200 text-xs text-sky-900 flex items-center justify-between">

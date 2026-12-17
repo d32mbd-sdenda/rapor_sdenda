@@ -79,16 +79,16 @@ function bakeLogoCanvas(
     return canvas.toDataURL(mime, quality);
   };
 
-  const pngFull = renderAtSize(CANVAS_PX, 'image/png');
-  if (pngFull.length <= 165000) return pngFull;
+  const pngFull = renderAtSize(280, 'image/png');
+  if (pngFull.length <= 65000) return pngFull;
 
-  const pngMedium = renderAtSize(260, 'image/png');
-  if (pngMedium.length <= 165000) return pngMedium;
+  const pngMedium = renderAtSize(200, 'image/png');
+  if (pngMedium.length <= 65000) return pngMedium;
 
-  const jpegHigh = renderAtSize(CANVAS_PX, 'image/jpeg', 0.85);
-  if (jpegHigh.length <= 165000) return jpegHigh;
+  const jpegHigh = renderAtSize(260, 'image/jpeg', 0.82);
+  if (jpegHigh.length <= 65000) return jpegHigh;
 
-  return renderAtSize(260, 'image/jpeg', 0.78);
+  return renderAtSize(200, 'image/jpeg', 0.72);
 }
 
 export function CoverLogoEditor({ schoolName, value, onChange }: CoverLogoEditorProps) {

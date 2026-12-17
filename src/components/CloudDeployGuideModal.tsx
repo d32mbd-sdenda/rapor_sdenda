@@ -13,7 +13,11 @@ export function CloudDeployGuideModal({ isOpen, onClose }: CloudDeployGuideModal
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="no-print fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+    >
       <div className="bg-white border border-slate-200 rounded-xl max-w-4xl w-full max-h-[88vh] flex flex-col shadow-lg">
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
           <div>

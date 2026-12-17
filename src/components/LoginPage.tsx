@@ -19,7 +19,11 @@ import {
   Users,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { FIREBASE_PROJECT_ID } from '../lib/firebase';
+import {
+  FIREBASE_PROJECT_ID,
+  FIRESTORE_PRICING_URL,
+  FIRESTORE_QUOTA_UPGRADE_URL,
+} from '../lib/firebase';
 import { CloudDeployGuideModal } from './CloudDeployGuideModal';
 
 export function LoginPage() {
@@ -29,11 +33,13 @@ export function LoginPage() {
     unregisteredEmail,
     unauthorizedDomain,
     authError,
+    quotaExceeded,
     clearAuthError,
     loginWithGoogle,
     loginWithUsername,
     resendVerificationEmail,
     reloadVerificationStatus,
+    refreshProfile,
     logout,
   } = useAuth();
 
@@ -41,9 +47,19 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [retryingProfile, setRetryingProfile] = useState(false);
   const [verificationSent, setVerificationSent] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [domainCopied, setDomainCopied] = useState(false);
+
+  const handleRetryProfile = async () => {
+    setRetryingProfile(true);
+    try {
+      await refreshProfile();
+    } finally {
+      setRetryingProfile(false);
+    }
+  };
 
   const handleCopyDomain = async () => {
     if (!unauthorizedDomain || typeof navigator === 'undefined' || !navigator.clipboard) return;
@@ -330,6 +346,57 @@ export function LoginPage() {
                         Tutup
                       </button>
                     </div>
+                    {firebaseUser && (
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={handleRetryProfile}
+                          disabled={retryingProfile}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-red-700 hover:bg-red-800 text-white font-semibold disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${retryingProfile ? 'animate-spin' : ''}`} />
+                          {retryingProfile ? 'Memuat Ulang...' : 'Coba Muat Ulang Profil'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={logout}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white border border-red-200 text-red-700 hover:bg-red-100 font-medium"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          Ganti Akun
+                        </button>
+                      </div>
+                    )}
+                    {quotaExceeded && (
+                      <div className="bg-white border border-red-200 rounded-md p-2.5 space-y-1.5 text-[11px] text-slate-700">
+                        <p className="font-semibold text-slate-900">
+                          Batas Kuota Harian Cloud Firestore Tercapai
+                        </p>
+                        <p className="leading-relaxed">
+                          Proyek Firebase paket gratis (Spark) memiliki batas transaksi harian (50.000 baca / 40.000 tulis per hari) yang direset otomatis setiap hari sekitar pukul <strong>15.00 WIB</strong>.
+                        </p>
+                        <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                          <a
+                            href={FIRESTORE_QUOTA_UPGRADE_URL}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-sky-700 hover:text-sky-900 font-semibold underline"
+                          >
+                            Cek / Upgrade Kuota di Firebase Console
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                          <a
+                            href={FIRESTORE_PRICING_URL}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 underline"
+                          >
+                            Info Batas Paket Spark
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
+                      </div>
+                    )}
                     {unauthorizedDomain && (
                       <div className="bg-white border border-red-200 rounded-md p-2.5 space-y-2 text-[11px] text-slate-700">
                         <p className="font-semibold text-slate-900">

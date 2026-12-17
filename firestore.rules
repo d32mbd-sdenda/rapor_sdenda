@@ -60,6 +60,10 @@ service cloud.firestore {
       );
     }
 
+    function isAdminOrLocalInvited() {
+      return isVerifiedUser() || (isSignedIn() && request.auth.token.email.matches('.*@erapor-sd\\.local$'));
+    }
+
     function isActiveStaff() {
       return (isVerifiedUser() || isAdminProvisionedStaff()) && (
         isAdmin() ||
@@ -73,6 +77,18 @@ service cloud.firestore {
 
     function isGuruMapel() {
       return isActiveStaff() && userDocExists() && getUserData().role == 'guru_mapel';
+    }
+
+    function staffAssignedClassId() {
+      return getUserData().get('assignedClassId', '');
+    }
+
+    function staffAssignedClassIds() {
+      return getUserData().get('assignedClassIds', []);
+    }
+
+    function staffAssignedSubjects() {
+      return getUserData().get('assignedSubjects', []);
     }
 
     function isGradesLocked() {
@@ -305,7 +321,7 @@ service cloud.firestore {
         isValidId(data.classId) && data.classId.size() <= 64 &&
         isValidId(data.subjectId) && data.subjectId.size() <= 64 &&
         isValidId(data.studentId) && data.studentId.size() <= 64 &&
-        isValidArrayMaps(data.tpScores, 15) &&
+        isValidArrayMaps(data.tpScores, 25) &&
         data.formativeAvg is number && data.formativeAvg >= 0 && data.formativeAvg <= 100 &&
         data.summativeScore is number && data.summativeScore >= 0 && data.summativeScore <= 100 &&
         data.finalScore is number && data.finalScore >= 0 && data.finalScore <= 100 &&
@@ -427,20 +443,27 @@ service cloud.firestore {
 
     match /users/{uid} {
       allow get: if isValidId(uid) && (isAdmin() || (isSignedIn() && request.auth.uid == uid));
-      allow list: if isAdmin() || (isVerifiedUser() && resource.data.uid == request.auth.uid);
-      allow create: if isValidId(uid) && isVerifiedUser() && isValidUserProfile(incoming()) &&
+      allow list: if isAdmin() || (isAdminOrLocalInvited() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(uid) && isAdminOrLocalInvited() && isValidUserProfile(incoming()) &&
         incoming().createdAt == request.time && incoming().uid == uid && (
           isAdmin() ||
           (request.auth.uid == uid && isBootstrappedAdmin() && incoming().role == 'admin') ||
           (
             request.auth.uid == uid &&
-            incoming().get('provisionedByAdmin', false) == false &&
+            incoming().isActive == true &&
             'inviteId' in incoming() &&
             isValidId(incoming().inviteId) &&
             exists(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)) &&
             get(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.email == request.auth.token.email &&
             get(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.isActive == true &&
-            get(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.role == incoming().role
+            get(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.role == incoming().role &&
+            incoming().get('assignedClassId', '') == get(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.get('assignedClassId', '') &&
+            incoming().get('assignedClassIds', []) == get(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.get('assignedClassIds', []) &&
+            incoming().get('assignedSubjects', []) == get(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.get('assignedSubjects', []) &&
+            (
+              (isVerifiedUser() && incoming().get('provisionedByAdmin', false) == false) ||
+              (request.auth.token.email.matches('.*@erapor-sd\\.local$') && incoming().get('provisionedByAdmin', false) == true)
+            )
           )
         );
       allow update: if isValidId(uid) && isActiveStaff() && isValidUserProfile(incoming()) &&
@@ -458,8 +481,8 @@ service cloud.firestore {
     }
 
     match /staffInvites/{inviteId} {
-      allow get: if isValidId(inviteId) && (isAdmin() || (isVerifiedUser() && existing().email == request.auth.token.email));
-      allow list: if isAdmin() || (isVerifiedUser() && resource.data.email == request.auth.token.email);
+      allow get: if isValidId(inviteId) && (isAdmin() || (isAdminOrLocalInvited() && existing().email == request.auth.token.email));
+      allow list: if isAdmin() || (isAdminOrLocalInvited() && resource.data.email == request.auth.token.email);
       allow create: if isValidId(inviteId) && isAdmin() && isValidStaffInvite(incoming()) &&
         incoming().createdAt == request.time && incoming().createdBy == request.auth.uid;
       allow update: if isValidId(inviteId) && isAdmin() && isValidStaffInvite(incoming()) &&
@@ -470,21 +493,21 @@ service cloud.firestore {
     match /classes/{classId} {
       allow get: if isValidId(classId) && isActiveStaff() && (
         isAdmin() ||
-        (isWaliKelas() && getUserData().assignedClassId == classId) ||
-        (isGuruMapel() && classId in getUserData().assignedClassIds)
+        (isWaliKelas() && staffAssignedClassId() == classId) ||
+        (isGuruMapel() && classId in staffAssignedClassIds())
       );
       allow list: if isActiveStaff() && (
         isAdmin() ||
         (isWaliKelas() && resource.data.waliKelasUid == request.auth.uid) ||
-        (isWaliKelas() && resource.id == getUserData().assignedClassId) ||
-        (isGuruMapel() && resource.id in getUserData().assignedClassIds)
+        (isWaliKelas() && resource.id == staffAssignedClassId()) ||
+        (isGuruMapel() && resource.id in staffAssignedClassIds())
       );
       allow create: if isValidId(classId) && isAdmin() && isValidSchoolClass(incoming());
       allow update: if isValidId(classId) && isActiveStaff() && isValidSchoolClass(incoming()) && (
         isAdmin() ||
         (
           isWaliKelas() &&
-          getUserData().assignedClassId == classId &&
+          staffAssignedClassId() == classId &&
           incoming().diff(existing()).affectedKeys().hasOnly(['raporSubjectIds', 'updatedAt'])
         )
       );
@@ -501,13 +524,13 @@ service cloud.firestore {
     match /students/{studentId} {
       allow get: if isValidId(studentId) && isActiveStaff() && (
         isAdmin() ||
-        (isWaliKelas() && existing().classId == getUserData().assignedClassId) ||
-        (isGuruMapel() && existing().classId in getUserData().assignedClassIds)
+        (isWaliKelas() && existing().classId == staffAssignedClassId()) ||
+        (isGuruMapel() && existing().classId in staffAssignedClassIds())
       );
       allow list: if isActiveStaff() && (
         isAdmin() ||
-        (isWaliKelas() && resource.data.classId == getUserData().assignedClassId) ||
-        (isGuruMapel() && resource.data.classId in getUserData().assignedClassIds)
+        (isWaliKelas() && resource.data.classId == staffAssignedClassId()) ||
+        (isGuruMapel() && resource.data.classId in staffAssignedClassIds())
       );
       allow create, update: if isValidId(studentId) && isAdmin() && isValidStudent(incoming()) &&
         exists(/databases/$(database)/documents/classes/$(incoming().classId));
@@ -517,21 +540,21 @@ service cloud.firestore {
     match /learningObjectives/{tpId} {
       allow get: if isValidId(tpId) && isActiveStaff() && (
         isAdmin() ||
-        (isWaliKelas() && existing().classId == getUserData().assignedClassId) ||
-        (isGuruMapel() && existing().classId in getUserData().assignedClassIds && existing().subjectId in getUserData().assignedSubjects)
+        (isWaliKelas() && existing().classId == staffAssignedClassId()) ||
+        (isGuruMapel() && existing().classId in staffAssignedClassIds() && existing().subjectId in staffAssignedSubjects())
       );
       allow list: if isActiveStaff() && (
         isAdmin() ||
-        (isWaliKelas() && resource.data.classId == getUserData().assignedClassId) ||
-        (isGuruMapel() && resource.data.classId in getUserData().assignedClassIds && resource.data.subjectId in getUserData().assignedSubjects)
+        (isWaliKelas() && resource.data.classId == staffAssignedClassId()) ||
+        (isGuruMapel() && resource.data.classId in staffAssignedClassIds() && resource.data.subjectId in staffAssignedSubjects())
       );
       allow create: if isValidId(tpId) && isActiveStaff() && isValidLearningObjective(incoming()) &&
         exists(/databases/$(database)/documents/classes/$(incoming().classId)) &&
         exists(/databases/$(database)/documents/subjects/$(incoming().subjectId)) && (
           isAdmin() || (
             !isGradesLocked() && incoming().createdBy == request.auth.uid && (
-              (isWaliKelas() && incoming().classId == getUserData().assignedClassId) ||
-              (isGuruMapel() && incoming().classId in getUserData().assignedClassIds && incoming().subjectId in getUserData().assignedSubjects)
+              (isWaliKelas() && incoming().classId == staffAssignedClassId()) ||
+              (isGuruMapel() && incoming().classId in staffAssignedClassIds() && incoming().subjectId in staffAssignedSubjects())
             )
           )
         );
@@ -541,16 +564,16 @@ service cloud.firestore {
           isAdmin() || (
             !isGradesLocked() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['code', 'scope', 'description', 'order', 'updatedAt']) && (
-              (isWaliKelas() && existing().classId == getUserData().assignedClassId) ||
-              (isGuruMapel() && existing().classId in getUserData().assignedClassIds && existing().subjectId in getUserData().assignedSubjects)
+              (isWaliKelas() && existing().classId == staffAssignedClassId()) ||
+              (isGuruMapel() && existing().classId in staffAssignedClassIds() && existing().subjectId in staffAssignedSubjects())
             )
           )
         );
       allow delete: if isValidId(tpId) && isActiveStaff() && (
         isAdmin() || (
           !isGradesLocked() && (
-            (isWaliKelas() && existing().classId == getUserData().assignedClassId) ||
-            (isGuruMapel() && existing().classId in getUserData().assignedClassIds && existing().subjectId in getUserData().assignedSubjects)
+            (isWaliKelas() && existing().classId == staffAssignedClassId()) ||
+            (isGuruMapel() && existing().classId in staffAssignedClassIds() && existing().subjectId in staffAssignedSubjects())
           )
         )
       );
@@ -559,13 +582,13 @@ service cloud.firestore {
     match /grades/{gradeId} {
       allow get: if isValidId(gradeId) && isActiveStaff() && (
         isAdmin() ||
-        (isWaliKelas() && existing().classId == getUserData().assignedClassId) ||
-        (isGuruMapel() && existing().classId in getUserData().assignedClassIds && existing().subjectId in getUserData().assignedSubjects)
+        (isWaliKelas() && existing().classId == staffAssignedClassId()) ||
+        (isGuruMapel() && existing().classId in staffAssignedClassIds() && existing().subjectId in staffAssignedSubjects())
       );
       allow list: if isActiveStaff() && (
         isAdmin() ||
-        (isWaliKelas() && resource.data.classId == getUserData().assignedClassId) ||
-        (isGuruMapel() && resource.data.classId in getUserData().assignedClassIds && resource.data.subjectId in getUserData().assignedSubjects)
+        (isWaliKelas() && resource.data.classId == staffAssignedClassId()) ||
+        (isGuruMapel() && resource.data.classId in staffAssignedClassIds() && resource.data.subjectId in staffAssignedSubjects())
       );
       allow create: if isValidId(gradeId) && isActiveStaff() && isValidStudentGrade(incoming()) &&
         exists(/databases/$(database)/documents/classes/$(incoming().classId)) &&
@@ -573,8 +596,8 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/students/$(incoming().studentId)) && (
           isAdmin() || (
             !isGradesLocked() && incoming().teacherUid == request.auth.uid && (
-              (isWaliKelas() && incoming().classId == getUserData().assignedClassId) ||
-              (isGuruMapel() && incoming().classId in getUserData().assignedClassIds && incoming().subjectId in getUserData().assignedSubjects)
+              (isWaliKelas() && incoming().classId == staffAssignedClassId()) ||
+              (isGuruMapel() && incoming().classId in staffAssignedClassIds() && incoming().subjectId in staffAssignedSubjects())
             )
           )
         );
@@ -589,8 +612,8 @@ service cloud.firestore {
               'highestTpDesc', 'lowestTpDesc', 'competencyDescription',
               'teacherUid', 'teacherName', 'updatedAt'
             ]) && (
-              (isWaliKelas() && existing().classId == getUserData().assignedClassId) ||
-              (isGuruMapel() && existing().classId in getUserData().assignedClassIds && existing().subjectId in getUserData().assignedSubjects)
+              (isWaliKelas() && existing().classId == staffAssignedClassId()) ||
+              (isGuruMapel() && existing().classId in staffAssignedClassIds() && existing().subjectId in staffAssignedSubjects())
             )
           )
         );
@@ -600,18 +623,18 @@ service cloud.firestore {
     match /studentReports/{reportId} {
       allow get: if isValidId(reportId) && isActiveStaff() && (
         isAdmin() ||
-        (isWaliKelas() && existing().classId == getUserData().assignedClassId)
+        (isWaliKelas() && existing().classId == staffAssignedClassId())
       );
       allow list: if isActiveStaff() && (
         isAdmin() ||
-        (isWaliKelas() && resource.data.classId == getUserData().assignedClassId)
+        (isWaliKelas() && resource.data.classId == staffAssignedClassId())
       );
       allow create: if isValidId(reportId) && isActiveStaff() && isValidStudentReport(incoming()) &&
         exists(/databases/$(database)/documents/classes/$(incoming().classId)) &&
         exists(/databases/$(database)/documents/students/$(incoming().studentId)) && (
           isAdmin() || (
             !isGradesLocked() && incoming().updatedBy == request.auth.uid &&
-            isWaliKelas() && incoming().classId == getUserData().assignedClassId
+            isWaliKelas() && incoming().classId == staffAssignedClassId()
           )
         );
       allow update: if isValidId(reportId) && isActiveStaff() && isValidStudentReport(incoming()) &&
@@ -623,7 +646,7 @@ service cloud.firestore {
               'extracurriculars', 'sickDays', 'permissionDays', 'absentDays',
               'homeroomNote', 'promotionStatus', 'nextGradeLabel', 'updatedBy', 'updatedAt'
             ]) &&
-            isWaliKelas() && existing().classId == getUserData().assignedClassId
+            isWaliKelas() && existing().classId == staffAssignedClassId()
           )
         );
       allow delete: if isValidId(reportId) && isAdmin();
@@ -632,17 +655,17 @@ service cloud.firestore {
     match /kokurikulerActivities/{activityId} {
       allow get: if isValidId(activityId) && isActiveStaff() && (
         isAdmin() ||
-        (isWaliKelas() && existing().classId == getUserData().assignedClassId)
+        (isWaliKelas() && existing().classId == staffAssignedClassId())
       );
       allow list: if isActiveStaff() && (
         isAdmin() ||
-        (isWaliKelas() && resource.data.classId == getUserData().assignedClassId)
+        (isWaliKelas() && resource.data.classId == staffAssignedClassId())
       );
       allow create: if isValidId(activityId) && isActiveStaff() && isValidKokurikulerActivity(incoming()) &&
         exists(/databases/$(database)/documents/classes/$(incoming().classId)) && (
           isAdmin() || (
             !isGradesLocked() && incoming().createdBy == request.auth.uid &&
-            isWaliKelas() && incoming().classId == getUserData().assignedClassId
+            isWaliKelas() && incoming().classId == staffAssignedClassId()
           )
         );
       allow update: if isValidId(activityId) && isActiveStaff() && isValidKokurikulerActivity(incoming()) &&
@@ -652,29 +675,29 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'theme', 'description', 'dimensions', 'updatedAt'
             ]) &&
-            isWaliKelas() && existing().classId == getUserData().assignedClassId
+            isWaliKelas() && existing().classId == staffAssignedClassId()
           )
         );
       allow delete: if isValidId(activityId) && (
-        isAdmin() || (!isGradesLocked() && isWaliKelas() && existing().classId == getUserData().assignedClassId)
+        isAdmin() || (!isGradesLocked() && isWaliKelas() && existing().classId == staffAssignedClassId())
       );
     }
 
     match /kokurikulerAssessments/{assessmentId} {
       allow get: if isValidId(assessmentId) && isActiveStaff() && (
         isAdmin() ||
-        (isWaliKelas() && existing().classId == getUserData().assignedClassId)
+        (isWaliKelas() && existing().classId == staffAssignedClassId())
       );
       allow list: if isActiveStaff() && (
         isAdmin() ||
-        (isWaliKelas() && resource.data.classId == getUserData().assignedClassId)
+        (isWaliKelas() && resource.data.classId == staffAssignedClassId())
       );
       allow create: if isValidId(assessmentId) && isActiveStaff() && isValidKokurikulerAssessment(incoming()) &&
         exists(/databases/$(database)/documents/kokurikulerActivities/$(incoming().activityId)) &&
         exists(/databases/$(database)/documents/students/$(incoming().studentId)) && (
           isAdmin() || (
             !isGradesLocked() && incoming().updatedBy == request.auth.uid &&
-            isWaliKelas() && incoming().classId == getUserData().assignedClassId
+            isWaliKelas() && incoming().classId == staffAssignedClassId()
           )
         );
       allow update: if isValidId(assessmentId) && isActiveStaff() && isValidKokurikulerAssessment(incoming()) &&
@@ -686,7 +709,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'overallPredicate', 'scores', 'narrative', 'updatedBy', 'updatedAt'
             ]) &&
-            isWaliKelas() && existing().classId == getUserData().assignedClassId
+            isWaliKelas() && existing().classId == staffAssignedClassId()
           )
         );
       allow delete: if isValidId(assessmentId) && isAdmin();
@@ -695,21 +718,21 @@ service cloud.firestore {
     match /gradeProgress/{progressId} {
       allow get: if isValidId(progressId) && isActiveStaff() && (
         isAdmin() ||
-        (isWaliKelas() && existing().classId == getUserData().assignedClassId) ||
-        (isGuruMapel() && existing().classId in getUserData().assignedClassIds && existing().subjectId in getUserData().assignedSubjects)
+        (isWaliKelas() && existing().classId == staffAssignedClassId()) ||
+        (isGuruMapel() && existing().classId in staffAssignedClassIds() && existing().subjectId in staffAssignedSubjects())
       );
       allow list: if isActiveStaff() && (
         isAdmin() ||
-        (isWaliKelas() && resource.data.classId == getUserData().assignedClassId) ||
-        (isGuruMapel() && resource.data.classId in getUserData().assignedClassIds && resource.data.subjectId in getUserData().assignedSubjects)
+        (isWaliKelas() && resource.data.classId == staffAssignedClassId()) ||
+        (isGuruMapel() && resource.data.classId in staffAssignedClassIds() && resource.data.subjectId in staffAssignedSubjects())
       );
       allow create, update: if isValidId(progressId) && isActiveStaff() && isValidGradeProgress(incoming()) &&
         exists(/databases/$(database)/documents/classes/$(incoming().classId)) &&
         exists(/databases/$(database)/documents/subjects/$(incoming().subjectId)) && (
           isAdmin() || (
             !isGradesLocked() && incoming().updatedBy == request.auth.uid && (
-              (isWaliKelas() && incoming().classId == getUserData().assignedClassId) ||
-              (isGuruMapel() && incoming().classId in getUserData().assignedClassIds && incoming().subjectId in getUserData().assignedSubjects)
+              (isWaliKelas() && incoming().classId == staffAssignedClassId()) ||
+              (isGuruMapel() && incoming().classId in staffAssignedClassIds() && incoming().subjectId in staffAssignedSubjects())
             )
           )
         );

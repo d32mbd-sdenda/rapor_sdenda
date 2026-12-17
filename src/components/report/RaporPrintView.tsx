@@ -3,16 +3,20 @@ import { Check, ListChecks, Printer, Save } from 'lucide-react';
 import {
   collection,
   doc,
-  getDoc,
   limit,
-  onSnapshot,
   query,
   serverTimestamp,
   updateDoc,
   where,
 } from 'firebase/firestore';
 import { useAuth } from '../../contexts/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import {
+  db,
+  getDocsWithCacheFallback,
+  getDocWithCacheFallback,
+  OperationType,
+  reportFirestoreActionError,
+} from '../../lib/firebase';
 import {
   formatGradeRangeLabel,
   getDefaultRaporSubjectIdsForClass,
@@ -46,51 +50,53 @@ const PAPER_SPECS = {
     label: 'A4 (210 × 297 mm)',
     widthMm: 210,
     heightMm: 297,
-    printHeightMm: 296.4,
-    paddingVmm: 13,
-    paddingHmm: 15,
-    subjectBudgetMm: 199,
-    moveOutRowHeightClass: 'h-[47mm]',
-    moveInSpacingClass: 'space-y-2.5',
-    coverPaddingY: 'py-6',
-    schoolIdGap: 'space-y-8',
-    studentRowPad: 'py-[3px]',
-    closingGap: 'space-y-2.5',
-    closingHeadPad: 'py-1',
-    kokurikulerCellPad: 'px-3 py-2 text-[8.75pt] leading-snug',
-    kokurikulerMinHeight: 'min-h-[18mm]',
-    ekskulRowPad: 'py-1.5',
-    absenceRowPad: 'py-1',
-    noteMinHeight: 'min-h-[60px]',
-    parentBoxHeight: 'h-14',
-    decisionPad: 'p-2 text-[8.75pt]',
-    signaturePt: 'pt-1.5',
-    signatureHeight: 'h-14',
+    printContentHeightMm: 279,
+    paddingVmm: 8,
+    paddingHmm: 10,
+    subjectBudgetMm: 216,
+    closingBudgetMm: 230,
+    moveOutRowHeightClass: 'h-[47mm] print:h-[43mm]',
+    moveInSpacingClass: 'space-y-2.5 print:space-y-1.5',
+    coverPaddingY: 'py-6 print:py-2',
+    schoolIdGap: 'space-y-8 print:space-y-5',
+    studentRowPad: 'py-[3px] print:py-[1.5px]',
+    closingGap: 'space-y-2.5 print:space-y-1.5',
+    closingHeadPad: 'py-1 print:py-0.5',
+    kokurikulerCellPad: 'px-3 py-2 print:py-1.5 text-[8.75pt] leading-snug print:leading-tight',
+    kokurikulerMinHeight: 'min-h-[18mm] print:min-h-[13mm]',
+    ekskulRowPad: 'py-1.5 print:py-1',
+    absenceRowPad: 'py-1 print:py-0.5',
+    noteMinHeight: 'min-h-[56px] print:min-h-[42px]',
+    parentBoxHeight: 'h-14 print:h-10',
+    decisionPad: 'p-2 print:py-1.5 print:px-2 text-[8.75pt]',
+    signaturePt: 'pt-1.5 print:pt-1',
+    signatureHeight: 'h-14 print:h-11',
   },
   F4: {
     label: 'F4 / Folio (215 × 330 mm)',
     widthMm: 215,
     heightMm: 330,
-    printHeightMm: 329.4,
-    paddingVmm: 13,
-    paddingHmm: 15,
-    subjectBudgetMm: 232,
-    moveOutRowHeightClass: 'h-[58mm]',
-    moveInSpacingClass: 'space-y-3.5',
-    coverPaddingY: 'py-10',
-    schoolIdGap: 'space-y-10',
-    studentRowPad: 'py-1',
-    closingGap: 'space-y-4',
-    closingHeadPad: 'py-1.5',
-    kokurikulerCellPad: 'p-3 text-[9pt] leading-relaxed',
-    kokurikulerMinHeight: 'min-h-[24mm]',
-    ekskulRowPad: 'py-2',
-    absenceRowPad: 'py-1.5',
-    noteMinHeight: 'min-h-[76px]',
-    parentBoxHeight: 'h-16',
-    decisionPad: 'p-2.5 text-[9pt]',
-    signaturePt: 'pt-3',
-    signatureHeight: 'h-16',
+    printContentHeightMm: 312,
+    paddingVmm: 8,
+    paddingHmm: 10,
+    subjectBudgetMm: 248,
+    closingBudgetMm: 262,
+    moveOutRowHeightClass: 'h-[58mm] print:h-[54mm]',
+    moveInSpacingClass: 'space-y-3.5 print:space-y-2.5',
+    coverPaddingY: 'py-10 print:py-4',
+    schoolIdGap: 'space-y-10 print:space-y-6',
+    studentRowPad: 'py-1 print:py-[2px]',
+    closingGap: 'space-y-4 print:space-y-2',
+    closingHeadPad: 'py-1.5 print:py-1',
+    kokurikulerCellPad: 'p-3 print:py-2 text-[9pt] leading-relaxed print:leading-snug',
+    kokurikulerMinHeight: 'min-h-[24mm] print:min-h-[18mm]',
+    ekskulRowPad: 'py-2 print:py-1',
+    absenceRowPad: 'py-1.5 print:py-1',
+    noteMinHeight: 'min-h-[76px] print:min-h-[56px]',
+    parentBoxHeight: 'h-16 print:h-12',
+    decisionPad: 'p-2.5 print:py-1.5 print:px-2.5 text-[9pt]',
+    signaturePt: 'pt-3 print:pt-1.5',
+    signatureHeight: 'h-16 print:h-12',
   },
 } as const;
 
@@ -98,13 +104,57 @@ type SubjectTableItem =
   | { kind: 'group'; title: string }
   | { kind: 'row'; num: number; subject: Subject; grade?: StudentGrade };
 
+type ClosingBlockId = 'kokurikuler' | 'ekskul' | 'absensiCatatan' | 'pengesahan';
+
 function estimateSubjectRowMm(description: string): number {
   const paragraphs = (description || 'Nilai belum diinput oleh guru pengampu.').split('\n');
   const totalLines = paragraphs.reduce(
-    (sum, p) => sum + Math.max(1, Math.ceil(Math.max(1, p.length) / 54)),
+    (sum, p) => sum + Math.max(1, Math.ceil(Math.max(1, p.length) / 66)),
     0
   );
-  return Math.max(12.5, totalLines * 3.9 + 4.5);
+  return Math.max(10, totalLines * 3.65 + 2.8);
+}
+
+function estimateKokurikulerMm(text: string): number {
+  const paragraphs = (text || '-').split('\n');
+  const totalLines = paragraphs.reduce(
+    (sum, p) => sum + Math.max(1, Math.ceil(Math.max(1, p.length) / 92)),
+    0
+  );
+  return 7.5 + Math.max(15, totalLines * 3.6 + 4);
+}
+
+function estimateEkskulMm(
+  extracurriculars?: Array<{ name: string; predicate: string; description?: string }>
+): number {
+  const ekskuls = extracurriculars || [];
+  const rowsMm =
+    ekskuls.length === 0
+      ? 6.5
+      : ekskuls.reduce((sum, ex) => {
+          const desc =
+            ex.description || `Ananda ${ex.predicate.toLowerCase()} dalam mengikuti kegiatan ${ex.name}.`;
+          const lines = Math.max(1, Math.ceil(desc.length / 66));
+          return sum + Math.max(6.5, lines * 3.6 + 2.5);
+        }, 0);
+  return 7.5 + rowsMm;
+}
+
+function estimateAbsenceAndNoteMm(homeroomNote?: string): number {
+  const noteText =
+    homeroomNote ||
+    'Hasil belajar ananda sudah baik. Pertahankan semangat belajar dan tingkatkan ketekunan di sekolah maupun di rumah.';
+  const noteLines = noteText
+    .split('\n')
+    .reduce((sum, p) => sum + Math.max(1, Math.ceil(Math.max(1, p.length) / 54)), 0);
+  return 7.5 + Math.max(19, noteLines * 3.6 + 5.5);
+}
+
+function estimatePengesahanMm(semester: string): number {
+  const parentResponseMm = 6 + 12.5; // header + h-10 box
+  const decisionMm = semester === '2' ? 11 : 0;
+  const signatureMm = 31; // mt-2 + 3-col signature block
+  return parentResponseMm + decisionMm + signatureMm + 4;
 }
 
 export function RaporPrintView() {
@@ -126,145 +176,151 @@ export function RaporPrintView() {
   const [showSubjectSelector, setShowSubjectSelector] = useState(false);
   const [selectedRaporSubjectIds, setSelectedRaporSubjectIds] = useState<string[]>([]);
   const [savingSubjects, setSavingSubjects] = useState(false);
-  const [subjectNotice, setSubjectNotice] = useState<string | null>(null);
+  const [subjectNotice, setSubjectNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const academicYear = schoolSettings?.academicYear || '2026/2027';
   const semester = schoolSettings?.semester || '1';
   const spec = PAPER_SPECS[paperSize];
 
   useEffect(() => {
-    if (!authReady || !userProfile) return;
+    if (!authReady || !userProfile?.uid) return;
+    let isMounted = true;
 
-    const loadClasses = async () => {
-      if (userProfile.role === 'admin') {
-        return onSnapshot(
-          query(collection(db, 'classes'), limit(100)),
-          (snap) => {
-            const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }));
-            list.sort((a, b) => a.gradeLevel - b.gradeLevel || a.name.localeCompare(b.name));
-            setClasses(list);
-            if (list.length > 0 && !selectedClassId) setSelectedClassId(list[0].id);
-          },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'classes')
+    const loadRefs = async () => {
+      try {
+        if (userProfile.role === 'admin') {
+          const snap = await getDocsWithCacheFallback(query(collection(db, 'classes'), limit(100)), {
+            allowEmptyCache: true,
+          });
+          if (!isMounted) return;
+          const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }));
+          list.sort((a, b) => a.gradeLevel - b.gradeLevel || a.name.localeCompare(b.name));
+          setClasses(list);
+          if (list.length > 0 && !selectedClassId) setSelectedClassId(list[0].id);
+        } else if (userProfile.role === 'wali_kelas' && userProfile.assignedClassId) {
+          const snap = await getDocWithCacheFallback(doc(db, 'classes', userProfile.assignedClassId));
+          if (!isMounted) return;
+          if (snap.exists()) {
+            const cls = { id: snap.id, ...(snap.data() as Omit<SchoolClass, 'id'>) };
+            setClasses([cls]);
+            setSelectedClassId(cls.id);
+          }
+        }
+
+        const subjectSnap = await getDocsWithCacheFallback(
+          query(collection(db, 'subjects'), where('order', '>=', 0), limit(100)),
+          { allowEmptyCache: true }
         );
-      }
-      if (userProfile.role === 'wali_kelas' && userProfile.assignedClassId) {
-        const snap = await getDoc(doc(db, 'classes', userProfile.assignedClassId));
-        if (snap.exists()) {
-          const cls = { id: snap.id, ...(snap.data() as Omit<SchoolClass, 'id'>) };
-          setClasses([cls]);
-          setSelectedClassId(cls.id);
+        if (!isMounted) return;
+        const subjectList = subjectSnap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<Subject, 'id'>),
+        }));
+        subjectList.sort((a, b) => a.order - b.order);
+        setSubjects(subjectList);
+      } catch (err) {
+        if (isMounted) {
+          setSubjectNotice({
+            type: 'error',
+            text: reportFirestoreActionError(err, OperationType.LIST, 'classes', 'Memuat kelas & mata pelajaran'),
+          });
         }
       }
-      return undefined;
     };
 
-    const unsubPromise = loadClasses();
-
-    const unsubSubjects = onSnapshot(
-      query(collection(db, 'subjects'), where('order', '>=', 0), limit(100)),
-      (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Subject, 'id'>) }));
-        list.sort((a, b) => a.order - b.order);
-        setSubjects(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'subjects')
-    );
-
+    void loadRefs();
     return () => {
-      unsubSubjects();
-      unsubPromise.then((fn) => {
-        if (typeof fn === 'function') fn();
-      });
+      isMounted = false;
     };
-  }, [authReady, userProfile]);
+  }, [authReady, userProfile?.uid, userProfile?.role, userProfile?.assignedClassId]);
 
   useEffect(() => {
-    if (!authReady || !userProfile || !selectedClassId) return;
+    if (!authReady || !userProfile?.uid || !selectedClassId) return;
+    let isMounted = true;
 
-    const unsubStudents = onSnapshot(
-      query(collection(db, 'students'), where('classId', '==', selectedClassId), limit(100)),
-      (snap) => {
-        const list = snap.docs
+    const loadClassReportData = async () => {
+      try {
+        const [studentSnap, gradeSnap, reportSnap, kokActSnap, kokAssessSnap] = await Promise.all([
+          getDocsWithCacheFallback(
+            query(collection(db, 'students'), where('classId', '==', selectedClassId), limit(100)),
+            { allowEmptyCache: true }
+          ),
+          getDocsWithCacheFallback(
+            query(
+              collection(db, 'grades'),
+              where('classId', '==', selectedClassId),
+              where('academicYear', '==', academicYear),
+              where('semester', '==', semester),
+              limit(500)
+            ),
+            { allowEmptyCache: true }
+          ),
+          getDocsWithCacheFallback(
+            query(
+              collection(db, 'studentReports'),
+              where('classId', '==', selectedClassId),
+              where('academicYear', '==', academicYear),
+              where('semester', '==', semester),
+              limit(120)
+            ),
+            { allowEmptyCache: true }
+          ),
+          getDocsWithCacheFallback(
+            query(
+              collection(db, 'kokurikulerActivities'),
+              where('classId', '==', selectedClassId),
+              where('academicYear', '==', academicYear),
+              where('semester', '==', semester),
+              limit(20)
+            ),
+            { allowEmptyCache: true }
+          ),
+          getDocsWithCacheFallback(
+            query(
+              collection(db, 'kokurikulerAssessments'),
+              where('classId', '==', selectedClassId),
+              where('academicYear', '==', academicYear),
+              where('semester', '==', semester),
+              limit(200)
+            ),
+            { allowEmptyCache: true }
+          ),
+        ]);
+
+        if (!isMounted) return;
+
+        const studentList = studentSnap.docs
           .map((d) => ({ id: d.id, ...(d.data() as Omit<Student, 'id'>) }))
           .filter((s) => s.isActive);
-        list.sort((a, b) => a.name.localeCompare(b.name));
-        setStudents(list);
-        if (list.length > 0 && !list.some((s) => s.id === selectedStudentId)) {
-          setSelectedStudentId(list[0].id);
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'students')
-    );
+        studentList.sort((a, b) => a.name.localeCompare(b.name));
+        setStudents(studentList);
+        setSelectedStudentId((prev) =>
+          studentList.length > 0 ? (studentList.some((s) => s.id === prev) ? prev : studentList[0].id) : ''
+        );
 
-    const unsubGrades = onSnapshot(
-      query(
-        collection(db, 'grades'),
-        where('classId', '==', selectedClassId),
-        where('academicYear', '==', academicYear),
-        where('semester', '==', semester),
-        limit(500)
-      ),
-      (snap) => {
-        setGrades(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentGrade, 'id'>) })));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'grades')
-    );
-
-    const unsubReports = onSnapshot(
-      query(
-        collection(db, 'studentReports'),
-        where('classId', '==', selectedClassId),
-        where('academicYear', '==', academicYear),
-        where('semester', '==', semester),
-        limit(120)
-      ),
-      (snap) => {
-        setReports(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentReport, 'id'>) })));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'studentReports')
-    );
-
-    const unsubKokAct = onSnapshot(
-      query(
-        collection(db, 'kokurikulerActivities'),
-        where('classId', '==', selectedClassId),
-        where('academicYear', '==', academicYear),
-        where('semester', '==', semester),
-        limit(20)
-      ),
-      (snap) => {
+        setGrades(gradeSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentGrade, 'id'>) })));
+        setReports(reportSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<StudentReport, 'id'>) })));
         setKokurikulerActivities(
-          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<KokurikulerActivity, 'id'>) }))
+          kokActSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<KokurikulerActivity, 'id'>) }))
         );
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'kokurikulerActivities')
-    );
-
-    const unsubKokAssess = onSnapshot(
-      query(
-        collection(db, 'kokurikulerAssessments'),
-        where('classId', '==', selectedClassId),
-        where('academicYear', '==', academicYear),
-        where('semester', '==', semester),
-        limit(200)
-      ),
-      (snap) => {
         setKokurikulerAssessments(
-          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<KokurikulerAssessment, 'id'>) }))
+          kokAssessSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<KokurikulerAssessment, 'id'>) }))
         );
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'kokurikulerAssessments')
-    );
-
-    return () => {
-      unsubStudents();
-      unsubGrades();
-      unsubReports();
-      unsubKokAct();
-      unsubKokAssess();
+      } catch (err) {
+        if (isMounted) {
+          setSubjectNotice({
+            type: 'error',
+            text: reportFirestoreActionError(err, OperationType.LIST, 'grades', 'Memuat data cetak rapor'),
+          });
+        }
+      }
     };
-  }, [authReady, userProfile, selectedClassId, academicYear, semester]);
+
+    void loadClassReportData();
+    return () => {
+      isMounted = false;
+    };
+  }, [authReady, userProfile?.uid, selectedClassId, academicYear, semester]);
 
   const currentClass = classes.find((c) => c.id === selectedClassId);
   const currentStudent = students.find((s) => s.id === selectedStudentId);
@@ -294,12 +350,18 @@ export function RaporPrintView() {
       .filter((s) => s.showInRapor !== false && isSubjectApplicableForGrade(s, currentClass.gradeLevel))
       .map((s) => s.id);
     setSelectedRaporSubjectIds(defaults);
-    setSubjectNotice(`Daftar mapel disesuaikan ke struktur standar Kelas ${currentClass.gradeLevel}.`);
+    setSubjectNotice({
+      type: 'success',
+      text: `Daftar mapel disesuaikan ke struktur standar Kelas ${currentClass.gradeLevel}.`,
+    });
   };
 
   const handleSelectAllSubjects = () => {
     setSelectedRaporSubjectIds(subjects.map((s) => s.id));
-    setSubjectNotice('Semua mata pelajaran dipilih untuk tampil di rapor.');
+    setSubjectNotice({
+      type: 'success',
+      text: 'Semua mata pelajaran dipilih untuk tampil di rapor.',
+    });
   };
 
   const handleSaveClassRaporSubjects = async () => {
@@ -314,11 +376,15 @@ export function RaporPrintView() {
       setClasses((prev) =>
         prev.map((c) => (c.id === selectedClassId ? { ...c, raporSubjectIds: selectedRaporSubjectIds } : c))
       );
-      setSubjectNotice(
-        `Pilihan ${selectedRaporSubjectIds.length} mata pelajaran untuk Kelas ${currentClass?.name || ''} tersimpan ke Cloud.`
-      );
+      setSubjectNotice({
+        type: 'success',
+        text: `Pilihan ${selectedRaporSubjectIds.length} mata pelajaran untuk Kelas ${currentClass?.name || ''} tersimpan ke Cloud.`,
+      });
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `classes/${selectedClassId}`);
+      setSubjectNotice({
+        type: 'error',
+        text: reportFirestoreActionError(err, OperationType.UPDATE, `classes/${selectedClassId}`, 'Menyimpan pilihan mapel rapor'),
+      });
     } finally {
       setSavingSubjects(false);
     }
@@ -333,7 +399,7 @@ export function RaporPrintView() {
   const pilihanSubjects = displayedSubjects.filter((s) => getEffectiveRaporGroup(s) === 'pilihan');
 
   // Paginate Laporan Hasil Belajar subject rows precisely according to paper height (A4 vs F4)
-  const subjectPages = useMemo(() => {
+  const subjectPagination = useMemo(() => {
     const items: SubjectTableItem[] = [];
     if (wajibSubjects.length > 0) {
       items.push({ kind: 'group', title: 'Mata Pelajaran Wajib' });
@@ -350,7 +416,9 @@ export function RaporPrintView() {
       });
     }
 
-    if (items.length === 0) return [[]] as SubjectTableItem[][];
+    if (items.length === 0) {
+      return { pages: [[]] as SubjectTableItem[][], lastPageUsedMm: 0 };
+    }
 
     const pages: SubjectTableItem[][] = [];
     let currentPage: SubjectTableItem[] = [];
@@ -370,7 +438,7 @@ export function RaporPrintView() {
           currentPage.pop();
           pages.push(currentPage);
           currentPage = [last, item];
-          usedMm = 7.5 + estMm;
+          usedMm = 6.5 + estMm;
         } else {
           pages.push(currentPage);
           currentPage = [item];
@@ -386,13 +454,15 @@ export function RaporPrintView() {
       pages.push(currentPage);
     }
 
-    return pages;
+    return { pages, lastPageUsedMm: usedMm };
   }, [wajibSubjects, pilihanSubjects, studentGrades, spec.subjectBudgetMm]);
+
+  const subjectPages = subjectPagination.pages;
 
   const pageCss = `
     @page {
       size: ${spec.widthMm}mm ${spec.heightMm}mm;
-      margin: 0;
+      margin: 8mm 10mm;
     }
     .rapor-sheet {
       width: ${spec.widthMm}mm;
@@ -401,13 +471,27 @@ export function RaporPrintView() {
       box-sizing: border-box;
     }
     @media print {
-      .rapor-sheet {
-        width: ${spec.widthMm}mm !important;
-        height: ${spec.printHeightMm}mm !important;
-        min-height: ${spec.printHeightMm}mm !important;
-        max-height: ${spec.printHeightMm}mm !important;
-        padding: ${spec.paddingVmm}mm ${spec.paddingHmm}mm !important;
+      .rapor-sheet.rapor-sheet-cover {
+        width: 100% !important;
+        height: ${spec.printContentHeightMm}mm !important;
+        min-height: ${spec.printContentHeightMm}mm !important;
+        max-height: ${spec.printContentHeightMm}mm !important;
+        padding: 0 !important;
+        margin: 0 !important;
         overflow: hidden !important;
+      }
+      .rapor-sheet.rapor-sheet-flow {
+        width: 100% !important;
+        height: auto !important;
+        min-height: 0 !important;
+        max-height: none !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        justify-content: flex-start !important;
+        overflow: visible !important;
+      }
+      .rapor-sheet.rapor-sheet-flow .print-footer-container {
+        margin-top: 10px !important;
       }
     }
   `;
@@ -480,7 +564,7 @@ export function RaporPrintView() {
   const renderRaporMetadataHeader = () => {
     if (!currentStudent) return null;
     return (
-      <div className="grid grid-cols-12 gap-x-4 text-[9.5pt] mb-3 shrink-0">
+      <div className="rapor-meta-header grid grid-cols-12 gap-x-4 text-[9.5pt] mb-3 print:mb-1.5 shrink-0">
         <div className="col-span-7">
           <table className="w-full">
             <tbody>
@@ -542,7 +626,7 @@ export function RaporPrintView() {
   const renderPageFooter = (pageNum: number) => {
     if (!currentStudent) return null;
     return (
-      <div className="mt-auto pt-2 border-t border-black/40 flex items-center justify-between text-[8pt] italic text-slate-800 shrink-0">
+      <div className="print-footer-container mt-auto pt-2 print:pt-1 border-t border-black/40 flex items-center justify-between text-[8pt] italic text-slate-800 shrink-0">
         <span>
           Kelas {currentClass?.name || currentStudent.className} &nbsp;|&nbsp; {currentStudent.name.toUpperCase()} &nbsp;|&nbsp; {currentStudent.nis}
         </span>
@@ -567,12 +651,251 @@ export function RaporPrintView() {
       ? `Pada semester ini, ananda mengikuti kegiatan kokurikuler ${kokurikulerActivities[0].title} dengan baik dalam penguatan dimensi profil lulusan.`
       : 'Belum ada penilaian kokurikuler yang diinput untuk semester ini.';
 
+  const closingBlockHeights: Record<ClosingBlockId, number> = {
+    kokurikuler: estimateKokurikulerMm(kokurikulerText),
+    ekskul: estimateEkskulMm(studentReport?.extracurriculars),
+    absensiCatatan: estimateAbsenceAndNoteMm(studentReport?.homeroomNote),
+    pengesahan: estimatePengesahanMm(semester),
+  };
+
+  // Alirkan seluruh tabel penutup (Kokurikuler -> Ekskul -> Absensi/Catatan -> Pengesahan) secara berurutan
+  // mengikuti sisa ruang halaman tabel terakhir agar tidak ada ruang kosong di bawah halaman
+  const closingBlockOrder: ClosingBlockId[] = ['kokurikuler', 'ekskul', 'absensiCatatan', 'pengesahan'];
+  const inlineClosingBlocks: ClosingBlockId[] = [];
+  const overflowClosingPages: ClosingBlockId[][] = [];
+
+  let inlineUsedMm = subjectPagination.lastPageUsedMm;
+  let overflowIdx = 0;
+
+  while (overflowIdx < closingBlockOrder.length) {
+    const blockId = closingBlockOrder[overflowIdx];
+    const blockMm = closingBlockHeights[blockId];
+    if (inlineUsedMm + blockMm <= spec.subjectBudgetMm) {
+      inlineClosingBlocks.push(blockId);
+      inlineUsedMm += blockMm;
+      overflowIdx++;
+    } else {
+      break;
+    }
+  }
+
+  if (overflowIdx < closingBlockOrder.length) {
+    let pageBlocks: ClosingBlockId[] = [];
+    let pageUsedMm = 0;
+    for (let i = overflowIdx; i < closingBlockOrder.length; i++) {
+      const blockId = closingBlockOrder[i];
+      const blockMm = closingBlockHeights[blockId];
+      if (pageBlocks.length > 0 && pageUsedMm + blockMm > spec.closingBudgetMm) {
+        overflowClosingPages.push(pageBlocks);
+        pageBlocks = [blockId];
+        pageUsedMm = blockMm;
+      } else {
+        pageBlocks.push(blockId);
+        pageUsedMm += blockMm;
+      }
+    }
+    if (pageBlocks.length > 0) {
+      overflowClosingPages.push(pageBlocks);
+    }
+  }
+
+  const kokurikulerFitsInline = inlineClosingBlocks.includes('kokurikuler');
+  const allClosingInline = overflowClosingPages.length === 0;
+
   const showPelengkap = printMode === 'all' || printMode === 'pelengkap';
   const showRapor = printMode === 'all' || printMode === 'rapor';
   const pelengkapCount = showPelengkap ? 5 : 0;
-  const raporFinalPageNum = subjectPages.length + 1;
+  const raporTotalPages = subjectPages.length + overflowClosingPages.length;
+  const raporFinalPageNum = raporTotalPages;
   const totalPhysicalSheets =
-    pelengkapCount + (showRapor ? subjectPages.length + 1 : 0);
+    pelengkapCount + (showRapor ? raporTotalPages : 0);
+
+  const renderKokurikulerTable = (key?: string) => (
+    <table key={key} className="w-full border-collapse border border-black text-[9pt] print-avoid-break">
+      <thead>
+        <tr className="bg-slate-100">
+          <th className={`border border-black ${spec.closingHeadPad} px-3 text-center font-bold`}>
+            Kokurikuler
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td className={`border border-black ${spec.kokurikulerCellPad} whitespace-pre-line align-top`}>
+            <div className={spec.kokurikulerMinHeight}>{kokurikulerText}</div>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  );
+
+  const renderEkskulTable = (key?: string) => (
+    <table key={key} className="w-full border-collapse border border-black text-[9pt] print-avoid-break">
+      <thead>
+        <tr className="bg-slate-100">
+          <th className={`border border-black ${spec.closingHeadPad} px-2 text-center w-10`}>No</th>
+          <th className={`border border-black ${spec.closingHeadPad} px-3 text-left w-44`}>Ekstrakurikuler</th>
+          <th className={`border border-black ${spec.closingHeadPad} px-3 text-left`}>Keterangan</th>
+        </tr>
+      </thead>
+      <tbody>
+        {(studentReport?.extracurriculars || []).length === 0 ? (
+          <tr>
+            <td className={`border border-black ${spec.ekskulRowPad} px-2 text-center`}>1</td>
+            <td className={`border border-black ${spec.ekskulRowPad} px-3`}>-</td>
+            <td className={`border border-black ${spec.ekskulRowPad} px-3`}>-</td>
+          </tr>
+        ) : (
+          studentReport?.extracurriculars.map((ex, i) => (
+            <tr key={i}>
+              <td className={`border border-black ${spec.ekskulRowPad} px-2 text-center font-mono-num`}>{i + 1}</td>
+              <td className={`border border-black ${spec.ekskulRowPad} px-3`}>{ex.name}</td>
+              <td className={`border border-black ${spec.ekskulRowPad} px-3`}>
+                {ex.description || `Ananda ${ex.predicate.toLowerCase()} dalam mengikuti kegiatan ${ex.name}.`}
+              </td>
+            </tr>
+          ))
+        )}
+      </tbody>
+    </table>
+  );
+
+  const renderAbsenceAndNoteBlock = (key?: string) => (
+    <div key={key} className="grid grid-cols-12 gap-4 print-avoid-break">
+      <div className="col-span-5">
+        <table className="w-full border-collapse border border-black text-[9pt]">
+          <thead>
+            <tr className="bg-slate-100">
+              <th colSpan={3} className={`border border-black ${spec.closingHeadPad} px-2.5 text-center font-bold`}>
+                Ketidakhadiran
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td className={`border border-black ${spec.absenceRowPad} px-2.5`}>Sakit</td>
+              <td className={`border border-black ${spec.absenceRowPad} px-1 text-center w-4`}>:</td>
+              <td className={`border border-black ${spec.absenceRowPad} px-2.5 font-mono-num`}>
+                {studentReport?.sickDays ?? 0} hari
+              </td>
+            </tr>
+            <tr>
+              <td className={`border border-black ${spec.absenceRowPad} px-2.5`}>Izin</td>
+              <td className={`border border-black ${spec.absenceRowPad} px-1 text-center`}>:</td>
+              <td className={`border border-black ${spec.absenceRowPad} px-2.5 font-mono-num`}>
+                {studentReport?.permissionDays ?? 0} hari
+              </td>
+            </tr>
+            <tr>
+              <td className={`border border-black ${spec.absenceRowPad} px-2.5`}>Tanpa Keterangan</td>
+              <td className={`border border-black ${spec.absenceRowPad} px-1 text-center`}>:</td>
+              <td className={`border border-black ${spec.absenceRowPad} px-2.5 font-mono-num`}>
+                {studentReport?.absentDays ?? 0} hari
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div className="col-span-7">
+        <table className="w-full h-full border-collapse border border-black text-[9pt]">
+          <thead>
+            <tr className="bg-slate-100">
+              <th className={`border border-black ${spec.closingHeadPad} px-2.5 text-center font-bold`}>
+                Catatan Wali Kelas
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td className="border border-black p-2.5 align-top">
+                <div className={spec.noteMinHeight}>
+                  {studentReport?.homeroomNote ||
+                    'Hasil belajar ananda sudah baik. Pertahankan semangat belajar dan tingkatkan ketekunan di sekolah maupun di rumah.'}
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+
+  const renderPengesahanBlock = (key?: string) => (
+    <div key={key} className={`${spec.closingGap} print-avoid-break`}>
+      {/* Tanggapan Orang Tua/Wali Murid */}
+      <table className="w-full border-collapse border border-black text-[9pt]">
+        <thead>
+          <tr className="bg-slate-100">
+            <th className={`border border-black ${spec.closingHeadPad} px-3 text-center font-bold`}>
+              Tanggapan Orang Tua/Wali Murid
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td className={`border border-black ${spec.parentBoxHeight} p-2`} />
+          </tr>
+        </tbody>
+      </table>
+
+      {/* Keputusan Naik/Tinggal Kelas (Khusus Semester 2) */}
+      {semester === '2' && (
+        <div className={`border border-black ${spec.decisionPad}`}>
+          <strong>Keputusan:</strong> Berdasarkan pencapaian seluruh kompetensi pada semester ganjil dan genap, peserta didik ditetapkan:{' '}
+          <strong>
+            {studentReport?.promotionStatus || 'Naik Kelas'}
+            {studentReport?.nextGradeLabel ? ` (${studentReport.nextGradeLabel})` : ''}
+          </strong>
+          .
+        </div>
+      )}
+
+      {/* Tanda Tangan diposisikan rapat langsung di bawah Tanggapan Orang Tua / Keputusan */}
+      <div className={`print-signature-block print-avoid-break grid grid-cols-3 gap-4 ${spec.signaturePt} mt-2.5 print:mt-2 text-[9.5pt]`}>
+        <div className="text-center">
+          <p className="mt-4 print:mt-3">Orang Tua Murid</p>
+          <div className={spec.signatureHeight} />
+          <p>......................................</p>
+        </div>
+
+        <div className="text-center">
+          <p className="mt-4 print:mt-3">
+            {schoolSettings?.isPrincipalPlt ? 'Plt. Kepala Sekolah' : 'Kepala Sekolah'}
+          </p>
+          <div className={spec.signatureHeight} />
+          <p className="font-bold underline">
+            {schoolSettings?.principalName || 'Kepala Sekolah'}
+          </p>
+          <p className="font-mono-num text-[8.5pt]">
+            NIP. {schoolSettings?.principalNip || '-'}
+          </p>
+        </div>
+
+        <div className="text-center">
+          <p>
+            {schoolSettings?.reportCity || 'Pamoyanan'},{' '}
+            {schoolSettings?.reportDate || '23 Desember 2026'}
+          </p>
+          <p>Wali Kelas</p>
+          <div className={spec.signatureHeight} />
+          <p className="font-bold underline">
+            {currentClass?.waliKelasName || userProfile?.displayName}
+          </p>
+          <p className="font-mono-num text-[8.5pt]">
+            NIP. {currentClass?.waliKelasNip || userProfile?.nip || '-'}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderClosingBlockById = (blockId: ClosingBlockId) => {
+    if (blockId === 'kokurikuler') return renderKokurikulerTable(blockId);
+    if (blockId === 'ekskul') return renderEkskulTable(blockId);
+    if (blockId === 'absensiCatatan') return renderAbsenceAndNoteBlock(blockId);
+    return renderPengesahanBlock(blockId);
+  };
 
   return (
     <div className="space-y-5">
@@ -730,9 +1053,15 @@ export function RaporPrintView() {
           </div>
 
           {subjectNotice && (
-            <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center gap-2">
+            <div
+              className={`p-2.5 rounded-lg border text-xs flex items-center gap-2 ${
+                subjectNotice.type === 'error'
+                  ? 'bg-red-50 border-red-200 text-red-800'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              }`}
+            >
               <Check className="w-4 h-4 shrink-0" />
-              <span>{subjectNotice}</span>
+              <span>{subjectNotice.text}</span>
             </div>
           )}
 
@@ -802,7 +1131,7 @@ export function RaporPrintView() {
               <div className="rapor-page-wrapper flex flex-col items-center">
                 {renderSheetLabel(1, 'Cover Rapor')}
                 <article
-                  className={`rapor-sheet bg-white border border-slate-300 shadow-sm flex flex-col items-center justify-between text-center ${spec.coverPaddingY}`}
+                  className={`rapor-sheet rapor-sheet-cover bg-white border border-slate-300 shadow-sm flex flex-col items-center justify-between text-center ${spec.coverPaddingY}`}
                 >
                   <div className="space-y-4 flex flex-col items-center">
                     {/* Logo 1: Atas */}
@@ -892,7 +1221,7 @@ export function RaporPrintView() {
             {showPelengkap && (
               <div className="rapor-page-wrapper flex flex-col items-center">
                 {renderSheetLabel(2, 'Identitas Sekolah')}
-                <article className={`rapor-sheet bg-white border border-slate-300 shadow-sm flex flex-col pt-6 ${spec.schoolIdGap}`}>
+                <article className={`rapor-sheet rapor-sheet-flow bg-white border border-slate-300 shadow-sm flex flex-col pt-6 print:pt-2 ${spec.schoolIdGap}`}>
                   <div className="text-center space-y-1 mt-4">
                     <h2 className="text-base font-bold uppercase">SEKOLAH DASAR</h2>
                     <p className="text-base font-bold">( SD )</p>
@@ -928,13 +1257,13 @@ export function RaporPrintView() {
             {showPelengkap && (
               <div className="rapor-page-wrapper flex flex-col items-center">
                 {renderSheetLabel(3, 'Identitas Peserta Didik (1–17)')}
-                <article className="rapor-sheet bg-white border border-slate-300 shadow-sm flex flex-col justify-between">
-                  <div className="space-y-4">
+                <article className="rapor-sheet rapor-sheet-flow bg-white border border-slate-300 shadow-sm flex flex-col justify-between">
+                  <div className="space-y-4 print:space-y-2">
                     <h2 className="text-center text-sm font-bold uppercase tracking-wide">
                       IDENTITAS PESERTA DIDIK
                     </h2>
 
-                    <table className="w-full text-[9.5pt]">
+                    <table className="rapor-identity-table w-full text-[9.5pt]">
                       <tbody>
                         <tr>
                           <td className={`${spec.studentRowPad} w-6`}>1.</td>
@@ -1094,9 +1423,9 @@ export function RaporPrintView() {
                     </table>
                   </div>
 
-                  <div className="pt-4 grid grid-cols-12 items-end gap-4 print-avoid-break">
+                  <div className="pt-4 print:pt-2 grid grid-cols-12 items-end gap-4 print-signature-block print-avoid-break shrink-0">
                     <div className="col-span-5 flex justify-end pr-4">
-                      <div className="w-[28mm] h-[36mm] border border-slate-500 bg-slate-100 flex flex-col items-center justify-center text-slate-400">
+                      <div className="w-[28mm] h-[36mm] print:w-[25mm] print:h-[32mm] border border-slate-500 bg-slate-100 flex flex-col items-center justify-center text-slate-400">
                         <span className="text-[8pt]">Pas Foto</span>
                         <span className="text-[8pt]">3 × 4 cm</span>
                       </div>
@@ -1107,7 +1436,7 @@ export function RaporPrintView() {
                         {currentStudent.acceptedDate || schoolSettings?.reportDate || '15 Juli 2026'}
                       </p>
                       <p>{schoolSettings?.isPrincipalPlt ? 'Plt. Kepala Sekolah' : 'Kepala Sekolah'}</p>
-                      <div className="h-14" />
+                      <div className="h-14 print:h-11" />
                       <p className="font-bold underline">{schoolSettings?.principalName || '-'}</p>
                       <p className="font-mono-num text-[9pt]">NIP. {schoolSettings?.principalNip || '-'}</p>
                     </div>
@@ -1120,7 +1449,7 @@ export function RaporPrintView() {
             {showPelengkap && (
               <div className="rapor-page-wrapper flex flex-col items-center">
                 {renderSheetLabel(4, 'Keterangan Pindah Sekolah (Keluar)')}
-                <article className="rapor-sheet bg-white border border-slate-300 shadow-sm flex flex-col space-y-4">
+                <article className="rapor-sheet rapor-sheet-flow bg-white border border-slate-300 shadow-sm flex flex-col space-y-4 print:space-y-2.5">
                   <h2 className="text-center text-sm font-bold uppercase tracking-wide">
                     KETERANGAN PINDAH SEKOLAH
                   </h2>
@@ -1182,7 +1511,7 @@ export function RaporPrintView() {
             {showPelengkap && (
               <div className="rapor-page-wrapper flex flex-col items-center">
                 {renderSheetLabel(5, 'Keterangan Pindah Sekolah (Masuk)')}
-                <article className="rapor-sheet bg-white border border-slate-300 shadow-sm flex flex-col space-y-4">
+                <article className="rapor-sheet rapor-sheet-flow bg-white border border-slate-300 shadow-sm flex flex-col space-y-4 print:space-y-2.5">
                   <h2 className="text-center text-sm font-bold uppercase tracking-wide">
                     KETERANGAN PINDAH SEKOLAH
                   </h2>
@@ -1240,7 +1569,7 @@ export function RaporPrintView() {
                           <td className="border border-black p-3 align-top w-52 text-[8.5pt]">
                             <p>..................................., ................</p>
                             <p>Kepala Sekolah,</p>
-                            <div className={paperSize === 'A4' ? 'h-20' : 'h-24'} />
+                            <div className={paperSize === 'A4' ? 'h-20 print:h-16' : 'h-24 print:h-20'} />
                             <p>..................................................</p>
                             <p>NIP.</p>
                           </td>
@@ -1257,51 +1586,54 @@ export function RaporPrintView() {
               subjectPages.map((pageItems, pageIdx) => {
                 const raporPageNum = pageIdx + 1;
                 const sheetNum = pelengkapCount + raporPageNum;
+                const isLastSubjectPage = pageIdx === subjectPages.length - 1;
+                const sheetTitle =
+                  isLastSubjectPage && allClosingInline
+                    ? `Laporan Hasil Belajar, Kokurikuler & Pengesahan (Hal ${raporPageNum}/${raporFinalPageNum})`
+                    : isLastSubjectPage && kokurikulerFitsInline
+                    ? `Laporan Hasil Belajar & Kokurikuler (Hal ${raporPageNum}/${raporFinalPageNum})`
+                    : `Laporan Hasil Belajar (Hal ${raporPageNum}/${raporFinalPageNum})`;
+
                 return (
                   <div key={pageIdx} className="rapor-page-wrapper flex flex-col items-center">
-                    {renderSheetLabel(
-                      sheetNum,
-                      subjectPages.length > 1
-                        ? `Laporan Hasil Belajar (Hal ${raporPageNum}/${raporFinalPageNum})`
-                        : `Laporan Hasil Belajar (Hal 1/${raporFinalPageNum})`
-                    )}
-                    <article className="rapor-sheet bg-white border border-slate-300 shadow-sm flex flex-col justify-between">
+                    {renderSheetLabel(sheetNum, sheetTitle)}
+                    <article className="rapor-sheet rapor-sheet-flow bg-white border border-slate-300 shadow-sm flex flex-col justify-between">
                       <div>
                         {renderRaporMetadataHeader()}
 
-                        <div className="w-full border-t-[1.5px] border-black mt-1 mb-4" />
+                        <div className="w-full border-t-[1.5px] border-black mt-1 mb-4 print:mb-2" />
 
-                        <h2 className="text-center text-sm font-bold uppercase tracking-wide mb-3.5">
+                        <h2 className="text-center text-sm font-bold uppercase tracking-wide mb-3.5 print:mb-2">
                           {pageIdx === 0 ? 'LAPORAN HASIL BELAJAR' : 'LAPORAN HASIL BELAJAR (LANJUTAN)'}
                         </h2>
 
-                        <table className="w-full border-collapse border border-black text-[9pt]">
+                        <table className="rapor-grades-table w-full border-collapse border border-black text-[9pt]">
                           <thead>
                             <tr className="bg-slate-100">
-                              <th className="border border-black py-2 px-2 text-center w-10">No</th>
-                              <th className="border border-black py-2 px-2.5 text-left w-44">Mata Pelajaran</th>
-                              <th className="border border-black py-2 px-2 text-center w-20">Nilai Akhir</th>
-                              <th className="border border-black py-2 px-3 text-left">Capaian Kompetensi</th>
+                              <th className="border border-black py-2 print:py-1 px-2 text-center w-10">No</th>
+                              <th className="border border-black py-2 print:py-1 px-2.5 text-left w-44">Mata Pelajaran</th>
+                              <th className="border border-black py-2 print:py-1 px-2 text-center w-20">Nilai Akhir</th>
+                              <th className="border border-black py-2 print:py-1 px-3 text-left">Capaian Kompetensi</th>
                             </tr>
                           </thead>
                           <tbody>
                             {pageItems.map((item, itemIdx) =>
                               item.kind === 'group' ? (
                                 <tr key={`grp_${itemIdx}_${item.title}`}>
-                                  <td colSpan={4} className="border border-black py-1.5 px-2.5 font-bold bg-slate-50">
+                                  <td colSpan={4} className="border border-black py-1.5 print:py-1 px-2.5 font-bold bg-slate-50">
                                     {item.title}
                                   </td>
                                 </tr>
                               ) : (
                                 <tr key={item.subject.id} className="print-avoid-break">
-                                  <td className="border border-black py-2 px-2 text-center font-mono-num align-middle">
+                                  <td className="border border-black py-2 print:py-1 px-2 text-center font-mono-num align-middle">
                                     {item.num}
                                   </td>
-                                  <td className="border border-black py-2 px-2.5 align-middle">{item.subject.name}</td>
-                                  <td className="border border-black py-2 px-2 text-center font-mono-num font-semibold align-middle">
+                                  <td className="border border-black py-2 print:py-1 px-2.5 align-middle">{item.subject.name}</td>
+                                  <td className="border border-black py-2 print:py-1 px-2 text-center font-mono-num font-semibold align-middle">
                                     {item.grade ? item.grade.finalScore : '-'}
                                   </td>
-                                  <td className="border border-black py-2 px-3 text-[8.5pt] leading-snug whitespace-pre-line align-top">
+                                  <td className="border border-black py-2 print:py-1 px-3 text-[8.5pt] leading-snug print:leading-tight whitespace-pre-line align-top">
                                     {item.grade?.competencyDescription || 'Nilai belum diinput oleh guru pengampu.'}
                                   </td>
                                 </tr>
@@ -1309,6 +1641,12 @@ export function RaporPrintView() {
                             )}
                           </tbody>
                         </table>
+
+                        {isLastSubjectPage && inlineClosingBlocks.length > 0 && (
+                          <div className={`rapor-closing-section ${spec.closingGap} mt-2.5 print:mt-2`}>
+                            {inlineClosingBlocks.map((blockId) => renderClosingBlockById(blockId))}
+                          </div>
+                        )}
                       </div>
 
                       {renderPageFooter(raporPageNum)}
@@ -1317,199 +1655,36 @@ export function RaporPrintView() {
                 );
               })}
 
-            {/* ================= RAPOR HAL PENUTUP: KOKURIKULER, EKSKUL, ABSENSI, TTD ================= */}
-            {showRapor && (
-              <div className="rapor-page-wrapper flex flex-col items-center">
-                {renderSheetLabel(
-                  pelengkapCount + raporFinalPageNum,
-                  `Kokurikuler, Ekskul & Pengesahan (Hal ${raporFinalPageNum}/${raporFinalPageNum})`
-                )}
-                <article className="rapor-sheet bg-white border border-slate-300 shadow-sm flex flex-col justify-between">
-                  <div>
-                    {renderRaporMetadataHeader()}
+            {/* ================= RAPOR HAL PENUTUP: TABEL LANJUTAN & PENGESAHAN ================= */}
+            {showRapor &&
+              overflowClosingPages.map((pageBlocks, closingIdx) => {
+                const raporPageNum = subjectPages.length + closingIdx + 1;
+                const sheetNum = pelengkapCount + raporPageNum;
+                const closingLabel = pageBlocks.includes('kokurikuler')
+                  ? `Kokurikuler, Ekskul & Pengesahan (Hal ${raporPageNum}/${raporFinalPageNum})`
+                  : pageBlocks.includes('ekskul')
+                  ? `Ekskul, Catatan & Pengesahan (Hal ${raporPageNum}/${raporFinalPageNum})`
+                  : `Tanggapan & Pengesahan (Hal ${raporPageNum}/${raporFinalPageNum})`;
 
-                    <div className="w-full border-t-[1.5px] border-black mt-1 mb-4" />
+                return (
+                  <div key={`closing_${closingIdx}`} className="rapor-page-wrapper flex flex-col items-center">
+                    {renderSheetLabel(sheetNum, closingLabel)}
+                    <article className="rapor-sheet rapor-sheet-flow bg-white border border-slate-300 shadow-sm flex flex-col justify-between">
+                      <div>
+                        {renderRaporMetadataHeader()}
 
-                    <div className={spec.closingGap}>
-                      {/* Kokurikuler Box */}
-                      <table className="w-full border-collapse border border-black text-[9pt] print-avoid-break">
-                        <thead>
-                          <tr className="bg-slate-100">
-                            <th className={`border border-black ${spec.closingHeadPad} px-3 text-center font-bold`}>
-                              Kokurikuler
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          <tr>
-                            <td className={`border border-black ${spec.kokurikulerCellPad} whitespace-pre-line align-top`}>
-                              <div className={spec.kokurikulerMinHeight}>{kokurikulerText}</div>
-                            </td>
-                          </tr>
-                        </tbody>
-                      </table>
+                        <div className="w-full border-t-[1.5px] border-black mt-1 mb-4 print:mb-2" />
 
-                      {/* Ekstrakurikuler */}
-                      <table className="w-full border-collapse border border-black text-[9pt] print-avoid-break">
-                        <thead>
-                          <tr className="bg-slate-100">
-                            <th className={`border border-black ${spec.closingHeadPad} px-2 text-center w-10`}>No</th>
-                            <th className={`border border-black ${spec.closingHeadPad} px-3 text-left w-44`}>Ekstrakurikuler</th>
-                            <th className={`border border-black ${spec.closingHeadPad} px-3 text-left`}>Keterangan</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {(studentReport?.extracurriculars || []).length === 0 ? (
-                            <tr>
-                              <td className={`border border-black ${spec.ekskulRowPad} px-2 text-center`}>1</td>
-                              <td className={`border border-black ${spec.ekskulRowPad} px-3`}>-</td>
-                              <td className={`border border-black ${spec.ekskulRowPad} px-3`}>-</td>
-                            </tr>
-                          ) : (
-                            studentReport?.extracurriculars.map((ex, i) => (
-                              <tr key={i}>
-                                <td className={`border border-black ${spec.ekskulRowPad} px-2 text-center font-mono-num`}>{i + 1}</td>
-                                <td className={`border border-black ${spec.ekskulRowPad} px-3`}>{ex.name}</td>
-                                <td className={`border border-black ${spec.ekskulRowPad} px-3`}>
-                                  {ex.description || `Ananda ${ex.predicate.toLowerCase()} dalam mengikuti kegiatan ${ex.name}.`}
-                                </td>
-                              </tr>
-                            ))
-                          )}
-                        </tbody>
-                      </table>
-
-                      {/* Ketidakhadiran & Catatan Wali Kelas */}
-                      <div className="grid grid-cols-12 gap-4 print-avoid-break">
-                        <div className="col-span-5">
-                          <table className="w-full border-collapse border border-black text-[9pt]">
-                            <thead>
-                              <tr className="bg-slate-100">
-                                <th colSpan={3} className={`border border-black ${spec.closingHeadPad} px-2.5 text-center font-bold`}>
-                                  Ketidakhadiran
-                                </th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              <tr>
-                                <td className={`border border-black ${spec.absenceRowPad} px-2.5`}>Sakit</td>
-                                <td className={`border border-black ${spec.absenceRowPad} px-1 text-center w-4`}>:</td>
-                                <td className={`border border-black ${spec.absenceRowPad} px-2.5 font-mono-num`}>
-                                  {studentReport?.sickDays ?? 0} hari
-                                </td>
-                              </tr>
-                              <tr>
-                                <td className={`border border-black ${spec.absenceRowPad} px-2.5`}>Izin</td>
-                                <td className={`border border-black ${spec.absenceRowPad} px-1 text-center`}>:</td>
-                                <td className={`border border-black ${spec.absenceRowPad} px-2.5 font-mono-num`}>
-                                  {studentReport?.permissionDays ?? 0} hari
-                                </td>
-                              </tr>
-                              <tr>
-                                <td className={`border border-black ${spec.absenceRowPad} px-2.5`}>Tanpa Keterangan</td>
-                                <td className={`border border-black ${spec.absenceRowPad} px-1 text-center`}>:</td>
-                                <td className={`border border-black ${spec.absenceRowPad} px-2.5 font-mono-num`}>
-                                  {studentReport?.absentDays ?? 0} hari
-                                </td>
-                              </tr>
-                            </tbody>
-                          </table>
-                        </div>
-
-                        <div className="col-span-7">
-                          <table className="w-full h-full border-collapse border border-black text-[9pt]">
-                            <thead>
-                              <tr className="bg-slate-100">
-                                <th className={`border border-black ${spec.closingHeadPad} px-2.5 text-center font-bold`}>
-                                  Catatan Wali Kelas
-                                </th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              <tr>
-                                <td className="border border-black p-2.5 align-top">
-                                  <div className={spec.noteMinHeight}>
-                                    {studentReport?.homeroomNote ||
-                                      'Hasil belajar ananda sudah baik. Pertahankan semangat belajar dan tingkatkan ketekunan di sekolah maupun di rumah.'}
-                                  </div>
-                                </td>
-                              </tr>
-                            </tbody>
-                          </table>
+                        <div className={`rapor-closing-section ${spec.closingGap}`}>
+                          {pageBlocks.map((blockId) => renderClosingBlockById(blockId))}
                         </div>
                       </div>
 
-                      {/* Tanggapan Orang Tua/Wali Murid */}
-                      <table className="w-full border-collapse border border-black text-[9pt] print-avoid-break">
-                        <thead>
-                          <tr className="bg-slate-100">
-                            <th className={`border border-black ${spec.closingHeadPad} px-3 text-center font-bold`}>
-                              Tanggapan Orang Tua/Wali Murid
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          <tr>
-                            <td className={`border border-black ${spec.parentBoxHeight} p-2`} />
-                          </tr>
-                        </tbody>
-                      </table>
-
-                      {/* Keputusan Naik/Tinggal Kelas (Khusus Semester 2) */}
-                      {semester === '2' && (
-                        <div className={`border border-black ${spec.decisionPad} print-avoid-break`}>
-                          <strong>Keputusan:</strong> Berdasarkan pencapaian seluruh kompetensi pada semester ganjil dan genap, peserta didik ditetapkan:{' '}
-                          <strong>
-                            {studentReport?.promotionStatus || 'Naik Kelas'}
-                            {studentReport?.nextGradeLabel ? ` (${studentReport.nextGradeLabel})` : ''}
-                          </strong>
-                          .
-                        </div>
-                      )}
-
-                      {/* Tanda Tangan: Kiri Orang Tua, Tengah Kepala Sekolah, Kanan Wali Kelas */}
-                      <div className={`grid grid-cols-3 gap-4 ${spec.signaturePt} text-[9.5pt] print-avoid-break`}>
-                        <div className="text-center">
-                          <p className="mt-4">Orang Tua Murid</p>
-                          <div className={spec.signatureHeight} />
-                          <p>......................................</p>
-                        </div>
-
-                        <div className="text-center">
-                          <p className="mt-4">
-                            {schoolSettings?.isPrincipalPlt ? 'Plt. Kepala Sekolah' : 'Kepala Sekolah'}
-                          </p>
-                          <div className={spec.signatureHeight} />
-                          <p className="font-bold underline">
-                            {schoolSettings?.principalName || 'Kepala Sekolah'}
-                          </p>
-                          <p className="font-mono-num text-[8.5pt]">
-                            NIP. {schoolSettings?.principalNip || '-'}
-                          </p>
-                        </div>
-
-                        <div className="text-center">
-                          <p>
-                            {schoolSettings?.reportCity || 'Pamoyanan'},{' '}
-                            {schoolSettings?.reportDate || '23 Desember 2026'}
-                          </p>
-                          <p>Wali Kelas</p>
-                          <div className={spec.signatureHeight} />
-                          <p className="font-bold underline">
-                            {currentClass?.waliKelasName || userProfile?.displayName}
-                          </p>
-                          <p className="font-mono-num text-[8.5pt]">
-                            NIP. {currentClass?.waliKelasNip || userProfile?.nip || '-'}
-                          </p>
-                        </div>
-                      </div>
-                    </div>
+                      {renderPageFooter(raporPageNum)}
+                    </article>
                   </div>
-
-                  {renderPageFooter(raporFinalPageNum)}
-                </article>
-              </div>
-            )}
+                );
+              })}
           </div>
         </div>
       )}

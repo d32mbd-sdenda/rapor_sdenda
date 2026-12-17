@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Download, Eye, EyeOff, FileSpreadsheet, Plus, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
+import { AlertCircle, Check, Download, Eye, EyeOff, FileSpreadsheet, Plus, RefreshCw, Save, Trash2, Upload } from 'lucide-react';
 import {
   collection,
   deleteDoc,
@@ -14,7 +14,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { DEFAULT_SCHOOL_SETTINGS, useAuth } from '../../contexts/AuthContext';
-import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { db, handleFirestoreError, OperationType, reportFirestoreActionError } from '../../lib/firebase';
 import { syncCurriculumStructureToFirestore } from '../../lib/curriculumSync';
 import {
   ALL_GRADE_LEVELS,
@@ -43,7 +43,7 @@ import {
 import { CoverLogoEditor } from './CoverLogoEditor';
 
 export function MasterDataPanel() {
-  const { userProfile, schoolSettings, authReady } = useAuth();
+  const { userProfile, schoolSettings, authReady, refreshSchoolSettings } = useAuth();
   const [activeTab, setActiveTab] = useState<'school' | 'classes' | 'subjects' | 'students'>('school');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -137,6 +137,7 @@ export function MasterDataPanel() {
 
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (schoolSettings) {
@@ -168,47 +169,66 @@ export function MasterDataPanel() {
   }, [schoolSettings]);
 
   useEffect(() => {
-    if (!authReady || !userProfile) return;
+    if (!authReady || !userProfile?.uid) return;
+    if (activeTab === 'school') return;
 
-    const unsubClasses = onSnapshot(
-      query(collection(db, 'classes'), limit(100)),
-      (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }));
-        list.sort((a, b) => a.gradeLevel - b.gradeLevel || a.name.localeCompare(b.name));
-        setClasses(list);
-        if (list.length > 0 && !newStudentClassId) {
-          setNewStudentClassId(list[0].id);
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'classes')
-    );
+    const unsubs: Array<() => void> = [];
 
-    const unsubSubjects = onSnapshot(
-      query(collection(db, 'subjects'), where('order', '>=', 0), limit(100)),
-      (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Subject, 'id'>) }));
-        list.sort((a, b) => a.order - b.order);
-        setSubjects(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'subjects')
-    );
+    if (activeTab === 'classes' || activeTab === 'students') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'classes'), limit(100)),
+          (snap) => {
+            const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SchoolClass, 'id'>) }));
+            list.sort((a, b) => a.gradeLevel - b.gradeLevel || a.name.localeCompare(b.name));
+            setClasses(list);
+            if (list.length > 0 && !newStudentClassId) {
+              setNewStudentClassId(list[0].id);
+            }
+          },
+          (err) => {
+            setErrorMsg(reportFirestoreActionError(err, OperationType.LIST, 'classes', 'Memuat daftar kelas'));
+          }
+        )
+      );
+    }
 
-    const unsubStudents = onSnapshot(
-      query(collection(db, 'students'), limit(500)),
-      (snap) => {
-        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Student, 'id'>) }));
-        list.sort((a, b) => a.className.localeCompare(b.className) || a.name.localeCompare(b.name));
-        setStudents(list);
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'students')
-    );
+    if (activeTab === 'subjects') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'subjects'), where('order', '>=', 0), limit(100)),
+          (snap) => {
+            const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Subject, 'id'>) }));
+            list.sort((a, b) => a.order - b.order);
+            setSubjects(list);
+          },
+          (err) => {
+            setErrorMsg(reportFirestoreActionError(err, OperationType.LIST, 'subjects', 'Memuat mata pelajaran'));
+          }
+        )
+      );
+    }
+
+    if (activeTab === 'students') {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'students'), limit(500)),
+          (snap) => {
+            const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Student, 'id'>) }));
+            list.sort((a, b) => a.className.localeCompare(b.className) || a.name.localeCompare(b.name));
+            setStudents(list);
+          },
+          (err) => {
+            setErrorMsg(reportFirestoreActionError(err, OperationType.LIST, 'students', 'Memuat daftar siswa'));
+          }
+        )
+      );
+    }
 
     return () => {
-      unsubClasses();
-      unsubSubjects();
-      unsubStudents();
+      unsubs.forEach((unsub) => unsub());
     };
-  }, [authReady, userProfile]);
+  }, [authReady, userProfile?.uid, userProfile?.role, activeTab]);
 
   const handleSaveSchool = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -247,9 +267,10 @@ export function MasterDataPanel() {
         updatedBy: userProfile.uid,
         updatedAt: serverTimestamp(),
       });
+      await refreshSchoolSettings(true);
       setNotice('Identitas sekolah, logo cover rapor, dan periode aktif berhasil disimpan.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'schoolSettings/main');
+      setErrorMsg(reportFirestoreActionError(err, OperationType.WRITE, 'schoolSettings/main', 'Menyimpan identitas sekolah'));
     } finally {
       setSaving(false);
     }
@@ -258,6 +279,7 @@ export function MasterDataPanel() {
   const handleAddClass = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newClassName.trim()) return;
+    setErrorMsg(null);
     const cleanId = `kelas_${newClassName.trim().toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
     try {
       await setDoc(doc(db, 'classes', cleanId), {
@@ -275,15 +297,16 @@ export function MasterDataPanel() {
       setNewWaliNip('');
       setNotice(`Kelas ${newClassName} berhasil ditambahkan.`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `classes/${cleanId}`);
+      setErrorMsg(reportFirestoreActionError(err, OperationType.CREATE, `classes/${cleanId}`, 'Menambahkan kelas'));
     }
   };
 
   const handleDeleteClass = async (classId: string) => {
+    setErrorMsg(null);
     try {
       await deleteDoc(doc(db, 'classes', classId));
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `classes/${classId}`);
+      setErrorMsg(reportFirestoreActionError(err, OperationType.DELETE, `classes/${classId}`, 'Menghapus kelas'));
     }
   };
 
@@ -308,7 +331,7 @@ export function MasterDataPanel() {
       setNewSubjName('');
       setNotice(`Mata pelajaran ${newSubjName} berhasil ditambahkan.`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `subjects/${cleanId}`);
+      setErrorMsg(reportFirestoreActionError(err, OperationType.CREATE, `subjects/${cleanId}`, 'Menambahkan mata pelajaran'));
     }
   };
 
@@ -318,36 +341,39 @@ export function MasterDataPanel() {
       ? current.filter((g) => g !== grade)
       : [...current, grade].sort((a, b) => a - b);
     if (next.length === 0) return;
+    setErrorMsg(null);
     try {
       await updateDoc(doc(db, 'subjects', subj.id), {
         gradeLevels: next,
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `subjects/${subj.id}`);
+      setErrorMsg(reportFirestoreActionError(err, OperationType.UPDATE, `subjects/${subj.id}`, 'Mengubah jenjang mata pelajaran'));
     }
   };
 
   const handleChangeSubjectRaporGroup = async (subj: Subject, group: SubjectRaporGroup) => {
+    setErrorMsg(null);
     try {
       await updateDoc(doc(db, 'subjects', subj.id), {
         raporGroup: group,
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `subjects/${subj.id}`);
+      setErrorMsg(reportFirestoreActionError(err, OperationType.UPDATE, `subjects/${subj.id}`, 'Mengubah kelompok rapor'));
     }
   };
 
   const handleToggleSubjectRaporVisibility = async (subj: Subject) => {
     const current = subj.showInRapor !== false;
+    setErrorMsg(null);
     try {
       await updateDoc(doc(db, 'subjects', subj.id), {
         showInRapor: !current,
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `subjects/${subj.id}`);
+      setErrorMsg(reportFirestoreActionError(err, OperationType.UPDATE, `subjects/${subj.id}`, 'Mengubah tampilan rapor'));
     }
   };
 
@@ -355,6 +381,7 @@ export function MasterDataPanel() {
     if (!userProfile) return;
     setSyncingCurriculum(true);
     setNotice(null);
+    setErrorMsg(null);
     try {
       await syncCurriculumStructureToFirestore({
         uid: userProfile.uid,
@@ -364,16 +391,19 @@ export function MasterDataPanel() {
       setNotice(
         'Struktur muatan mata pelajaran Kurikulum Merdeka (Kelas 1–2, 3–4 + IPAS & B. Inggris, 5–6 + Koding & KA, serta Basa Sunda Mulok Pilihan 1) berhasil diterapkan tanpa menghapus nilai yang sudah ada.'
       );
+    } catch (err) {
+      setErrorMsg(reportFirestoreActionError(err, OperationType.WRITE, 'subjects', 'Sinkronisasi struktur kurikulum'));
     } finally {
       setSyncingCurriculum(false);
     }
   };
 
   const handleDeleteSubject = async (subjectId: string) => {
+    setErrorMsg(null);
     try {
       await deleteDoc(doc(db, 'subjects', subjectId));
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `subjects/${subjectId}`);
+      setErrorMsg(reportFirestoreActionError(err, OperationType.DELETE, `subjects/${subjectId}`, 'Menghapus mata pelajaran'));
     }
   };
 
@@ -461,15 +491,16 @@ export function MasterDataPanel() {
       setShowStudentForm(false);
       setNotice(`Siswa ${newStudentName} berhasil ditambahkan ke Kelas ${targetClass.name}.`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `students/${cleanId}`);
+      setErrorMsg(reportFirestoreActionError(err, OperationType.CREATE, `students/${cleanId}`, 'Menambahkan data siswa'));
     }
   };
 
   const handleDeleteStudent = async (studentId: string) => {
+    setErrorMsg(null);
     try {
       await deleteDoc(doc(db, 'students', studentId));
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `students/${studentId}`);
+      setErrorMsg(reportFirestoreActionError(err, OperationType.DELETE, `students/${studentId}`, 'Menghapus data siswa'));
     }
   };
 
@@ -508,8 +539,9 @@ export function MasterDataPanel() {
     if (importPreview.length === 0) return;
     setImporting(true);
     setNotice(null);
+    setErrorMsg(null);
     try {
-      const chunkSize = 350;
+      const chunkSize = 15;
       for (let i = 0; i < importPreview.length; i += chunkSize) {
         const chunk = importPreview.slice(i, i + chunkSize);
         const batch = writeBatch(db);
@@ -528,7 +560,7 @@ export function MasterDataPanel() {
       setImportPreview([]);
       setImportErrors([]);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'students_import');
+      setErrorMsg(reportFirestoreActionError(err, OperationType.WRITE, 'students_import', 'Mengimpor data siswa'));
     } finally {
       setImporting(false);
     }
@@ -558,6 +590,18 @@ export function MasterDataPanel() {
           </button>
         ))}
       </div>
+
+      {errorMsg && (
+        <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900 flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
+          </div>
+          <button type="button" onClick={() => setErrorMsg(null)} className="font-semibold underline shrink-0">
+            Tutup
+          </button>
+        </div>
+      )}
 
       {notice && (
         <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center justify-between">
